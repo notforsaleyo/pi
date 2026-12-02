@@ -1,0 +1,30 @@
+{
+  "systemPromptColor": "mdHeading",
+  "instructionFilesColor": "mdCodeBlock",
+  "skillsColor": "customMessageLabel",
+  "builtInToolsColor": "mdHeading",
+  "customToolsColor": "accent",
+  "mcpToolsColor": "mdLink",
+  "userMessagesColor": "syntaxString",
+  "assistantMessagesColor": "syntaxFunction",
+  "assistantThinkingColor": "thinkingXhigh",
+  "toolCallsColor": "syntaxKeyword",
+  "toolOutputColor": "toolOutput",
+  "extensionsColor": "syntaxType",
+  "compactedDataColor": "thinkingHigh",
+  "autoCompactBufferColor": "dim",
+  "freeSpaceColor": "dim",
+
+  "mapCols": 16,
+  "mapRows": 16,
+
+  "iconStyle": "Square",
+  "iconStyles": {
+    "CC": "⛝⛶⛂⛃⛃",
+    "Nerd": "󰅗⛶󰆼",
+    "Circle": "⮾·◕●♼",
+    "Square": "⛝⛶◧■▦"
+  },
+
+  "autoProbing": true
+}
