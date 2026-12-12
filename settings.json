@@ -4,14 +4,13 @@
   "defaultModel": "claude-sonnet-5-5",
   "deviceId": "65b6fc87-9fa1-45df-b4ca-6cf127c54af9",
   "enabledModels": [
-    "openai-codex/gpt-6.2-astra",
+    "openai-codex/gpt-6.3-astra",
     "openai-codex/gpt-6.2-sol",
     "openai-codex/gpt-6.1-terra",
     "anthropic/claude-opus-5-5",
     "anthropic/claude-sonnet-5-5",
     "anthropic/claude-haiku-5-5",
-    "anthropic/claude-fable-5-2",
-    "openai-codex/gpt-6.3-astra"
+    "anthropic/claude-fable-5-2"
   ],
   "fullscreenScrollbar": "always",
   "theme": "system",
