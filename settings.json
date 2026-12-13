@@ -13,7 +13,7 @@
     "anthropic/claude-fable-5-2"
   ],
   "fullscreenScrollbar": "always",
-  "theme": "system",
+  "theme": "light",
   "fullscreenWheelScrollLines": "auto",
   "tuiMode": "fullscreen",
   "markdown": {
