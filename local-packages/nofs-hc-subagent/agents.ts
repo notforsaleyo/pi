@@ -1,56 +1,66 @@
-// Agent definitions: <cwd>/.pi/agents/<name>.md. Only the frontmatter is used;
-// the body is not sent to the child.
+// Presets: <cwd>/.pi/agents/<name>.md. The frontmatter holds defaults; the
+// body is the child's role. A call may change any of them.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type Agent = {
 	name: string;
 	description: string;
-	/** Defaults; a call may override both. The model may be a loose name like "opus". */
-	model: string;
+	/** Defaults a call may override; config.json fills in when absent. The model may be a loose name like "opus". */
+	model?: string;
 	thinking?: string;
-	/** pi --tools; empty means pi's default tools. */
-	tools: string[];
+	/** pi --tools; undefined means pi's default tools. */
+	tools?: string[];
 	/** Project-relative files attached to the task as @file. */
 	docs: string[];
 	/** Project-relative files listed in the task for the child to read. */
 	docPaths: string[];
+	/** The text after the frontmatter, appended to the child's system prompt. */
+	role: string;
 };
 
-export type AgentScan = {
-	agents: Map<string, Agent>;
-	/** "file.md: reason" for definitions that cannot be used. */
-	skipped: string[];
-};
-
-/** Undefined when the project has no agent directory. */
-export function scanAgents(cwd: string): AgentScan | undefined {
+/** Empty when the project has no preset directory. */
+export function scanAgents(cwd: string): Map<string, Agent> {
+	const agents = new Map<string, Agent>();
 	const dir = join(cwd, ".pi", "agents");
-	if (!existsSync(dir)) return undefined;
-	const scan: AgentScan = { agents: new Map(), skipped: [] };
+	if (!existsSync(dir)) return agents;
 	for (const file of readdirSync(dir).filter((f) => f.endsWith(".md")).sort()) {
-		const fields = frontmatter(readFileSync(join(dir, file), "utf8"));
-		if (!fields.model) {
-			scan.skipped.push(`${file}: no model`);
-			continue;
-		}
+		const text = readFileSync(join(dir, file), "utf8");
+		const fields = frontmatter(text);
 		const name = file.slice(0, -".md".length);
-		scan.agents.set(name, {
+		agents.set(name, {
 			name,
 			description: fields.description ?? "",
-			model: fields.model,
+			model: fields.model || undefined,
 			thinking: fields.thinking || undefined,
-			tools: list(fields.tools),
+			tools: fields.tools ? list(fields.tools) : undefined,
 			docs: list(fields.docs),
 			docPaths: list(fields["doc-paths"]),
+			role: text.replace(FRONTMATTER, "").trim(),
 		});
 	}
-	return scan;
+	return agents;
 }
+
+/**
+ * The tools a call ends up with. Plain names replace the preset's list;
+ * a list of only "+name"/"-name" entries adjusts it, or is left to pi to
+ * apply to its defaults when the preset names no tools.
+ */
+export function resolveTools(base: string[] | undefined, override: string[] | undefined): string[] | undefined {
+	if (!override?.length) return base;
+	if (!base || !override.every((t) => t.startsWith("+") || t.startsWith("-"))) return override;
+	const tools = new Set(base);
+	for (const t of override) t.startsWith("+") ? tools.add(t.slice(1)) : tools.delete(t.slice(1));
+	if (!tools.size) throw new Error("no tools left after the adjustments");
+	return [...tools];
+}
+
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/;
 
 /** Flat `key: value` lines between the leading `---` fences. Other keys and indented lines are ignored. */
 export function frontmatter(text: string): Record<string, string> {
-	const block = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/.exec(text)?.[1] ?? "";
+	const block = FRONTMATTER.exec(text)?.[1] ?? "";
 	const fields: Record<string, string> = {};
 	for (const line of block.split(/\r?\n/)) {
 		if (!line || /^[\s#]/.test(line)) continue;

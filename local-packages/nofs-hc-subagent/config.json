@@ -1,7 +1,10 @@
 {
   "promptLanguage": "English",
-  "taskNote": "Do not ask questions or wait for confirmation. Work to completion, then give your final answer.",
+  "taskNote": "Do not ask questions or wait for confirmation. Work to completion, then give your final answer. Report to the parent in English. Preserve paths, identifiers, code, and quoted source text verbatim; do not provide bilingual reports.",
   "docPathsIntro": "Read these project documents before starting:",
+  "defaultModel": "anthropic/claude-sonnet-5-5",
+  "defaultThinking": "xhigh",
+  "guidanceFile": "DELEGATION.md",
   "args": ["--no-session", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"],
   "extensions": [
     "npm/node_modules/@gotgenes/pi-anthropic-auth",

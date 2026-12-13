@@ -1,6 +1,5 @@
 // Run one child in a herdr terminal under the parent, wait for its result
 // file, and remove the terminal.
-import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,12 +9,25 @@ import { getTerminal, readScreen, removeTerminal, startTerminal } from "./hc.ts"
 
 export type Outcome = { ok: boolean; text: string };
 
-/** Job and result files of running children. */
+/** Job, result, and role files of running children. */
 const WORK_DIR = join(tmpdir(), "nofs-hc-subagent");
 const NAME_MAX = 32;
 const POLL_MS = 1000;
 
+/** The temporary files of one child; all are removed when it ends. */
+export function childFiles(id: string) {
+	return {
+		job: join(WORK_DIR, `${id}.job.json`),
+		result: join(WORK_DIR, `${id}.result.json`),
+		role: join(WORK_DIR, `${id}.role.md`),
+	};
+}
+
 export async function runChild(options: {
+	/** Names the child's files; see `childFiles`. */
+	id: string;
+	/** Written to the role file the command names, if any. */
+	role?: string;
 	/** Terminal name; `-2`, `-3`... is added while it is taken. */
 	name: string;
 	cwd: string;
@@ -26,14 +38,15 @@ export async function runChild(options: {
 }): Promise<Outcome> {
 	const { cwd, command, parent, signal, onStatus } = options;
 	mkdirSync(WORK_DIR, { recursive: true });
-	const id = randomUUID();
-	const jobPath = join(WORK_DIR, `${id}.job.json`);
-	const resultPath = join(WORK_DIR, `${id}.result.json`);
+	const files = childFiles(options.id);
+	const jobPath = files.job;
+	const resultPath = files.result;
 	const env = { NOFS_HC_RESULT: resultPath, PI_SUBAGENT_DEPTH: "1" };
-	writeFileSync(jobPath, JSON.stringify({ ...command, env }));
 
 	let terminal: string | undefined;
 	try {
+		if (options.role) writeFileSync(files.role, options.role);
+		writeFileSync(jobPath, JSON.stringify({ ...command, env }));
 		const argv = [process.execPath, join(import.meta.dirname, "launcher.mjs"), jobPath];
 		const base = terminalName(options.name);
 		let name = base;
@@ -48,6 +61,7 @@ export async function runChild(options: {
 		if (terminal) await removeTerminal(terminal);
 		rmSync(jobPath, { force: true });
 		rmSync(resultPath, { force: true });
+		rmSync(files.role, { force: true });
 	}
 }
 

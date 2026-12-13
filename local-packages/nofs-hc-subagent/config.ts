@@ -9,6 +9,12 @@ export type Config = {
 	taskNote: string;
 	/** Heading above the `doc-paths` list in the task. */
 	docPathsIntro: string;
+	/** Model for calls and presets that name none; exact or loose. */
+	defaultModel: string;
+	/** Thinking level for calls and presets that name none. */
+	defaultThinking?: string;
+	/** Project-relative file whose text the parent gets in the tool description, e.g. delegation rules. */
+	guidanceFile?: string;
 	/** pi arguments for every child. */
 	args: string[];
 	/** The only extensions a child loads: paths relative to the pi agent dir, or builtin:<name>. */
