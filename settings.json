@@ -28,7 +28,6 @@
   "showHardwareCursor": true,
   "enableSkillCommands": true,
   "packages": [
-    "npm:pi-web-search",
     "npm:@juicesharp/rpiv-ask-user-question",
     "./local-packages/nofs-agent-modes",
     "./local-packages/nofs-theme",
@@ -39,7 +38,8 @@
     "npm:pi-context-view",
     "npm:@dietrichgebert/ponytail",
     "npm:@narumitw/pi-usage",
-    "npm:@gotgenes/pi-anthropic-auth"
+    "npm:@gotgenes/pi-anthropic-auth",
+    "git:github.com/1broseidon/ketch@v0.22.1"
   ],
   "autocompleteMaxVisible": 5,
   "defaultTools": [
@@ -68,7 +68,8 @@
   "extensionChangelogVersions": {
     "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.9.0",
     "{\"source\":\"npm:pi-context-view\",\"scope\":\"user\"}": "0.10.0",
-    "{\"source\":\"npm:@narumitw/pi-usage\",\"scope\":\"user\"}": "0.71.1"
+    "{\"source\":\"npm:@narumitw/pi-usage\",\"scope\":\"user\"}": "0.71.1",
+    "{\"source\":\"git:github.com/1broseidon/ketch@v0.22.1\",\"scope\":\"user\"}": "0.22.1"
   },
   "notices": {
     "cacheMisses": true,

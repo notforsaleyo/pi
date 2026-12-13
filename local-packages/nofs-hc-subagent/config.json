@@ -8,7 +8,7 @@
   "args": ["--no-session", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"],
   "extensions": [
     "npm/node_modules/@gotgenes/pi-anthropic-auth",
-    "npm/node_modules/pi-web-search",
+    "git/github.com/1broseidon/ketch/plugins/pi/extensions/ketch.ts",
     "extensions/nofs-pwsh-guard.ts",
     "builtin:codemode"
   ]
