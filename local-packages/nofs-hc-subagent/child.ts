@@ -11,18 +11,12 @@ export default function (pi: ExtensionAPI) {
 	if (!out) return;
 
 	let last: ChildResult = { text: "" };
-
 	pi.on("agent_end", (event) => {
 		const reply = event.messages.findLast((m: any) => m?.role === "assistant") as any;
 		if (!reply) return;
-		const text = (reply.content ?? [])
-			.filter((part: any) => part.type === "text")
-			.map((part: any) => part.text)
-			.join("\n")
-			.trim();
-		last = { text, error: reply.errorMessage };
+		const text = (reply.content ?? []).filter((part: any) => part.type === "text").map((part: any) => part.text);
+		last = { text: text.join("\n").trim(), error: reply.errorMessage };
 	});
-
 	pi.on("agent_settled", (event) => {
 		const result: ChildResult = { text: last.text, error: last.error ?? (event.aborted ? "aborted" : undefined) };
 		// Write then rename, so the parent never reads a half-written file.

@@ -7,24 +7,24 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
-import { resolveTools, scanAgents, type Agent } from "./agents.ts";
-import { childCommand, type Command } from "./command.ts";
-import { loadConfig, type Config } from "./config.ts";
+import { Type, type Static } from "typebox";
+import { childCommand, loadConfig, resolveTools, scanAgents, type Agent, type Config } from "./command.ts";
 import { family, pickModel } from "./models.ts";
-import { childFiles, runChild, type Outcome } from "./run.ts";
+import { childFiles, runChild, type Job, type Outcome } from "./run.ts";
 
-type Call = {
-	agent?: string;
-	name?: string;
-	role?: string;
-	tools?: string[];
-	docs?: string[];
-	task: string;
-	model?: string;
-	thinking?: string;
-};
-type Job = { id: string; role: string; label: string; name: string; command: Command };
+const Call = Type.Object({
+	agent: Type.Optional(Type.String({ description: "Preset to start from; omit to define a new subagent" })),
+	name: Type.Optional(Type.String({ description: "Terminal name; defaults to the preset name" })),
+	role: Type.Optional(Type.String({ description: "Role for the child's system prompt; replaces the preset's" })),
+	tools: Type.Optional(
+		Type.Array(Type.String(), { description: 'Tool names replace the preset\'s tools; only "+name"/"-name" entries adjust them' }),
+	),
+	docs: Type.Optional(Type.Array(Type.String(), { description: "Project-relative files to attach, in addition to the preset's" })),
+	task: Type.String({ description: "Complete, self-contained task" }),
+	model: Type.Optional(Type.String({ description: 'Model, exact or loose ("opus", "gpt 6.1"); the newest match is used' })),
+	thinking: Type.Optional(Type.String({ description: 'Thinking level, e.g. "high"' })),
+});
+type Call = Static<typeof Call>;
 
 export default function (pi: ExtensionAPI) {
 	// Children never get this tool: one level of subagents only.
@@ -33,29 +33,12 @@ export default function (pi: ExtensionAPI) {
 	if (!parent) return;
 
 	pi.on("session_start", (_event, ctx) => {
-		const config = loadConfig();
 		pi.registerTool({
 			name: "subagent",
 			label: "Subagent",
-			description: describe(config, scanAgents(ctx.cwd), guidance(ctx.cwd, config), ctx.modelRegistry.getAvailable().map(modelId)),
+			description: describe(loadConfig(), ctx.cwd, ctx.modelRegistry.getAvailable().map(modelId)),
 			promptSnippet: "Spawn subagents from project presets or roles you define, in herdr terminals; returns their final replies.",
-			parameters: Type.Object({
-				calls: Type.Array(
-					Type.Object({
-						agent: Type.Optional(Type.String({ description: "Preset to start from; omit to define a new subagent" })),
-						name: Type.Optional(Type.String({ description: "Terminal name; defaults to the preset name" })),
-						role: Type.Optional(Type.String({ description: "Role for the child's system prompt; replaces the preset's" })),
-						tools: Type.Optional(
-							Type.Array(Type.String(), { description: 'Tool names replace the preset\'s tools; only "+name"/"-name" entries adjust them' }),
-						),
-						docs: Type.Optional(Type.Array(Type.String(), { description: "Project-relative files to attach, in addition to the preset's" })),
-						task: Type.String({ description: "Complete, self-contained task" }),
-						model: Type.Optional(Type.String({ description: 'Model, exact or loose ("opus", "gpt 6.1"); the newest match is used' })),
-						thinking: Type.Optional(Type.String({ description: 'Thinking level, e.g. "high"' })),
-					}),
-					{ minItems: 1, maxItems: 8 },
-				),
-			}),
+			parameters: Type.Object({ calls: Type.Array(Call, { minItems: 1, maxItems: 8 }) }),
 			async execute(_toolCallId, params, signal, onUpdate, ctx) {
 				// Re-read so edits to config.json or presets apply without /reload.
 				const config = loadConfig();
@@ -66,18 +49,9 @@ export default function (pi: ExtensionAPI) {
 				const lines = jobs.map((job) => `${job.label}: starting`);
 				const outcomes = await Promise.all(
 					jobs.map((job, i) =>
-						runChild({
-							id: job.id,
-							role: job.role,
-							name: job.name,
-							cwd: ctx.cwd,
-							command: job.command,
-							parent,
-							signal,
-							onStatus(line) {
-								lines[i] = `${job.label}: ${line}`;
-								onUpdate?.({ content: [{ type: "text", text: lines.join("\n") }], details: {} });
-							},
+						runChild(job, parent, signal, (line) => {
+							lines[i] = `${job.label}: ${line}`;
+							onUpdate?.({ content: [{ type: "text", text: lines.join("\n") }], details: {} });
 						}).catch((error): Outcome => ({ ok: false, text: signal?.aborted ? "aborted" : message(error) })),
 					),
 				);
@@ -100,9 +74,8 @@ function prepare(call: Call, ctx: ExtensionContext, agents: Map<string, Agent>, 
 	try {
 		const available = ctx.modelRegistry.getAvailable();
 		const id = pickModel(available.map(modelId), call.model ?? preset?.model ?? config.defaultModel);
-		const model = available.find((m) => modelId(m) === id)!;
 		const thinking = call.thinking ?? preset?.thinking ?? config.defaultThinking;
-		const levels: string[] = getSupportedThinkingLevels(model);
+		const levels: string[] = getSupportedThinkingLevels(available.find((m) => modelId(m) === id)!);
 		if (thinking && !levels.includes(thinking)) {
 			throw new Error(`${id} does not take thinking "${thinking}"; use one of: ${levels.join(", ")}`);
 		}
@@ -122,17 +95,11 @@ function prepare(call: Call, ctx: ExtensionContext, agents: Map<string, Agent>, 
 			config,
 			getAgentDir(),
 		);
-		return { id: jobId, role, label: `${name} (${id}${thinking ? `, ${thinking}` : ""})`, name: `${name}-${family(id)}`, command };
+		const label = `${name} (${id}${thinking ? `, ${thinking}` : ""})`;
+		return { id: jobId, role, label, name: `${name}-${family(id)}`, cwd: ctx.cwd, command };
 	} catch (error) {
 		throw new Error(`${name}: ${message(error)}`);
 	}
-}
-
-/** The project's guidance file, if configured and present. */
-function guidance(cwd: string, config: Config): string | undefined {
-	if (!config.guidanceFile) return undefined;
-	const path = join(cwd, config.guidanceFile);
-	return existsSync(path) ? readFileSync(path, "utf8").trim() : undefined;
 }
 
 function modelId(model: { provider: string; id: string }): string {
@@ -143,11 +110,14 @@ function message(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-function describe(config: Config, agents: Map<string, Agent>, guidance: string | undefined, models: string[]): string {
-	const presets = [...agents.values()].map((a) => {
+/** Includes the project's presets and its guidance file, if configured and present. */
+function describe(config: Config, cwd: string, models: string[]): string {
+	const presets = [...scanAgents(cwd).values()].map((a) => {
 		const pinned = [a.model, a.thinking && `thinking ${a.thinking}`].filter(Boolean).join(", ");
 		return `- ${a.name}${pinned ? ` (${pinned})` : ""}${a.description ? `: ${a.description}` : ""}`;
 	});
+	const guidancePath = config.guidanceFile && join(cwd, config.guidanceFile);
+	const guidance = guidancePath && existsSync(guidancePath) ? readFileSync(guidancePath, "utf8").trim() : undefined;
 	const defaults = `${config.defaultModel}${config.defaultThinking ? `, thinking ${config.defaultThinking}` : ""}`;
 	return [
 		"Spawn subagents: pi children in herdr terminals under this one. The tool waits for their final replies. The user can watch or steer them in herdr.",

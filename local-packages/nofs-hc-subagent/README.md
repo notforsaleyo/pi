@@ -78,11 +78,9 @@ as blocked in the tool's progress and waited on.
 | --- | --- |
 | `config.json` | language, task note, default model, guidance file, child args, extension allowlist |
 | `index.ts` | tool registration, description, merging each call over its preset |
-| `agents.ts` | reads presets; merges call tools |
+| `command.ts` | reads `config.json` and presets; merges call tools; the child's pi command line and first message |
 | `models.ts` | loose model name -> newest exact id |
-| `command.ts` | the child's pi command line and first message |
-| `run.ts` | writes the role file, starts the child terminal, waits for the result, cleans up |
-| `hc.ts` | herdr-core CLI calls |
+| `run.ts` | writes the role file, starts the child terminal via the herdr-core CLI (`hc`), waits for the result, cleans up |
 | `launcher.mjs` | runs in the child terminal; starts pi with the job's argv and env |
 | `child.ts` | loaded into children; writes the final reply |
 

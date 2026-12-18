@@ -6,28 +6,19 @@ import { BLUE, fg, gauge, GREEN, RED, YELLOW } from "./colors.ts";
 import { gitLabel, watchGitStatus, type GitStatus } from "./footer-git.ts";
 
 // One-line footer:
-//   <folder> - <session name>   <git status>   <context gauge> <used>/<total> - <cache icon> <session ratio> - <last 5 turns ratio>
-
-const ICON = {
-	folder: "⌂",
-	branch: "⎇",
-	noGit: "∅",
-	cache: "✅",
-};
-
-// "Recent" cache ratio = token-weighted moving average over the last N assistant messages.
-const RECENT_TURNS = 5;
+//   ⌂ <folder> - <session name>   <git status>   <context gauge> <used>/<total> - ✅<session cache ratio> - <last 5 turns ratio>
 
 const ANON = "\x1b[1;31;4m!! 익명의 세션 !!\x1b[22;24;39m";
-
+const RECENT_TURNS = 5; // the "recent" cache ratio is token-weighted over the last N assistant messages
 const fmt = (n: number) => (n < 1000 ? `${n}` : n < 1_000_000 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1_000_000).toFixed(2)}M`);
 
-interface Usage {
-	input: number;
-	cacheRead: number;
-	cacheWrite: number;
-	recentRead: number;
-	recentTotal: number;
+// [cacheRead, all input tokens] over the whole branch and over the recent turns.
+function cacheUsage(sm: ExtensionContext["sessionManager"]) {
+	const usages = sm.getBranch().flatMap((e) =>
+		e.type === "message" && e.message.role === "assistant" ? [(e.message as AssistantMessage).usage] : []);
+	const sum = (list: AssistantMessage["usage"][]) =>
+		list.reduce<[number, number]>(([read, total], u) => [read + u.cacheRead, total + u.input + u.cacheRead + u.cacheWrite], [0, 0]);
+	return { session: sum(usages), recent: sum(usages.slice(-RECENT_TURNS)) };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -38,29 +29,7 @@ export default function (pi: ExtensionAPI) {
 		if (!ctx.hasUI) return;
 		// Cache countdown redraws also refresh the footer; only re-sum usage when the leaf changes.
 		let cachedLeaf: string | null | undefined;
-		let cached: Usage = { input: 0, cacheRead: 0, cacheWrite: 0, recentRead: 0, recentTotal: 0 };
-		const usage = (sm: ExtensionContext["sessionManager"]): Usage => {
-			const leaf = sm.getLeafId();
-			if (leaf === cachedLeaf) return cached;
-			const u: Usage = { input: 0, cacheRead: 0, cacheWrite: 0, recentRead: 0, recentTotal: 0 };
-			const all: AssistantMessage["usage"][] = [];
-			for (const e of sm.getBranch()) {
-				if (e.type === "message" && e.message.role === "assistant") {
-					const m = (e.message as AssistantMessage).usage;
-					all.push(m);
-					u.input += m.input;
-					u.cacheRead += m.cacheRead;
-					u.cacheWrite += m.cacheWrite;
-				}
-			}
-			for (const m of all.slice(-RECENT_TURNS)) {
-				u.recentRead += m.cacheRead;
-				u.recentTotal += m.input + m.cacheRead + m.cacheWrite;
-			}
-			cachedLeaf = leaf;
-			cached = u;
-			return u;
-		};
+		let cached: ReturnType<typeof cacheUsage> = { session: [0, 0], recent: [0, 0] };
 
 		ctx.ui.setFooter((tui, theme, footerData) => {
 			gitMonitor?.dispose();
@@ -71,62 +40,40 @@ export default function (pi: ExtensionAPI) {
 			}, () => ctx.ui.notify("Git 파일 감시에 실패했습니다. 턴 종료 시 상태를 갱신합니다.", "warning"));
 			gitMonitor = monitor;
 			const unsub = footerData.onBranchChange(() => monitor.refresh());
+			const sep = theme.fg("dim", " - ");
+			const ratio = ([read, total]: [number, number], prefix = "") => {
+				if (!(total > 0)) return theme.fg("dim", `${prefix}--`);
+				const r = (read / total) * 100;
+				return fg(r >= 95 ? BLUE : r >= 90 ? GREEN : r >= 80 ? YELLOW : RED, `${prefix}${r.toFixed(1)}%`);
+			};
 
-			const build = (width: number): string[] => {
-				const { input, cacheRead, cacheWrite, recentRead, recentTotal } = usage(ctx.sessionManager);
-
-				// left: folder - session name
-				const folder = basename(ctx.cwd ?? process.cwd()) || "/";
+			const build = (width: number): string => {
+				const leaf = ctx.sessionManager.getLeafId();
+				if (leaf !== cachedLeaf) [cachedLeaf, cached] = [leaf, cacheUsage(ctx.sessionManager)];
 				const name = pi.getSessionName();
-				const left =
-					theme.fg("accent", `${ICON.folder} ${folder}`) + theme.fg("dim", " - ") + (name ? theme.fg("text", name) : ANON);
-
+				const left = theme.fg("accent", `⌂ ${basename(ctx.cwd ?? process.cwd()) || "/"}`) + sep + (name ? theme.fg("text", name) : ANON);
 				// Behind always wins over dirty; an unavailable query is never painted as clean.
 				const mid = gitStatus
-					? fg(gitStatus.behind > 0 ? RED : gitStatus.dirty ? YELLOW : BLUE, `${ICON.branch} ${gitLabel(gitStatus)}`)
+					? fg(gitStatus.behind > 0 ? RED : gitStatus.dirty ? YELLOW : BLUE, `⎇ ${gitLabel(gitStatus)}`)
 					: gitStatus === null
-						? theme.fg("dim", `${ICON.noGit} no git`)
-						: theme.fg("dim", `${ICON.branch} ${footerData.getGitBranch() ?? "git"} ?`);
-
-				// right: context - cache ratio (session) - cache ratio (recent)
-				const ratioStyle = (prefix: string, read: number, total: number) => {
-					const ratio = total > 0 ? (read / total) * 100 : undefined;
-					const text = `${prefix}${ratio === undefined ? "--" : `${ratio.toFixed(1)}%`}`;
-					return ratio === undefined
-						? theme.fg("dim", text)
-						: fg(ratio >= 95 ? BLUE : ratio >= 90 ? GREEN : ratio >= 80 ? YELLOW : RED, text);
-				};
-				const ratioStyled =
-					ratioStyle(ICON.cache, cacheRead, input + cacheRead + cacheWrite) +
-					theme.fg("dim", " - ") +
-					ratioStyle("", recentRead, recentTotal);
-				const sep = theme.fg("dim", " - ");
+						? theme.fg("dim", "∅ no git")
+						: theme.fg("dim", `⎇ ${footerData.getGitBranch() ?? "git"} ?`);
 				const context = ctx.getContextUsage();
-				const current = context?.tokens == null ? "--" : fmt(context.tokens);
+				const tokens = context?.tokens;
 				const capacity = context?.contextWindow ?? ctx.model?.contextWindow;
-				const total = capacity == null ? "--" : fmt(capacity);
-				const percent = context?.percent ?? (context?.tokens != null && capacity != null && capacity > 0
-					? context.tokens / capacity * 100 : 0);
-				// The context gauge is always black.
-				const right = fg([0, 0, 0], gauge(percent)) + theme.fg("text", ` ${current}/${total}`) + sep + ratioStyled;
+				const percent = context?.percent ?? (tokens != null && capacity != null && capacity > 0 ? tokens / capacity * 100 : 0);
+				const right = fg([0, 0, 0], gauge(percent)) + // the context gauge is always black
+					theme.fg("text", ` ${tokens == null ? "--" : fmt(tokens)}/${capacity == null ? "--" : fmt(capacity)}`) +
+					sep + ratio(cached.session, "✅") + sep + ratio(cached.recent);
 
-				const lw = visibleWidth(left);
-				const mw = visibleWidth(mid);
-				const rw = visibleWidth(right);
-
-				// Full layout: left, centered middle, right (>=1 space on each side).
+				// Full layout: left, centered middle, right (>= 1 space on each side).
+				const lw = visibleWidth(left), mw = visibleWidth(mid), rw = visibleWidth(right);
 				const free = width - lw - mw - rw;
-				if (free >= 2) {
-					const g1 = Math.floor(free / 2);
-					return [left + " ".repeat(g1) + mid + " ".repeat(free - g1) + right];
-				}
-				// Too narrow: drop the middle part.
-				const gap = width - lw - rw;
-				if (gap >= 1) return [left + " ".repeat(gap) + right];
-				// Still too narrow: keep the right side, trim the left.
-				const leftRoom = width - rw - 1;
-				if (leftRoom >= 4) return [truncateToWidth(left, leftRoom) + " " + right];
-				return [truncateToWidth(right, width)];
+				if (free >= 2) return left + " ".repeat(Math.floor(free / 2)) + mid + " ".repeat(free - Math.floor(free / 2)) + right;
+				// Too narrow: drop the middle, then trim the left, then keep only the right.
+				if (width - lw - rw >= 1) return left + " ".repeat(width - lw - rw) + right;
+				if (width - rw - 1 >= 4) return truncateToWidth(left, width - rw - 1) + " " + right;
+				return truncateToWidth(right, width);
 			};
 
 			return {
@@ -139,7 +86,7 @@ export default function (pi: ExtensionAPI) {
 				// pi/ctx go stale after reload or session replacement; never throw from render.
 				render(width: number): string[] {
 					try {
-						return build(width);
+						return [build(width)];
 					} catch {
 						return [""];
 					}

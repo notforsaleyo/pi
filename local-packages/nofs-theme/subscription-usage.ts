@@ -8,33 +8,25 @@ type UsageWindow = { usedPercent: number; resetsAt: number; capturedAt: number }
 export type UsageWindows = { weekly?: UsageWindow; fiveHour?: UsageWindow };
 type Model = { provider: string; id: string; name?: string };
 
-const number = (value: unknown): number | undefined => {
-	if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return;
-	const n = Number(value);
-	return Number.isFinite(n) ? n : undefined;
-};
+const number = (value: unknown) => (typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN);
 const object = (value: unknown): Record<string, any> =>
 	value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {};
 
-function window(used: unknown, reset: unknown, captured: unknown): UsageWindow | undefined {
-	const usedPercent = number(used), resetsAt = number(reset), capturedAt = number(captured);
-	if (usedPercent == null || usedPercent < 0 || resetsAt == null || resetsAt <= 0 || capturedAt == null) return;
-	return { usedPercent, resetsAt: resetsAt * 1000, capturedAt };
-}
-
-// OAuth inference headers use fractions, unlike the usage endpoint's percentages.
-// No extra requests or credentials; absent headers remain unknown.
+// OAuth inference headers use fractions, unlike the usage endpoint's percentages, and reset times in seconds.
+// No extra requests or credentials; absent or invalid headers remain unknown.
 export function anthropicUsage(headers: Record<string, string>, now: number): UsageWindows {
 	const h = Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
-	const read = (period: string) => {
+	const read = (period: string): UsageWindow | undefined => {
 		const prefix = `anthropic-ratelimit-unified-${period}`;
-		const fraction = number(h[`${prefix}-utilization`]);
-		return window(fraction == null ? undefined : fraction * 100, h[`${prefix}-reset`], now);
+		const usedPercent = number(h[`${prefix}-utilization`]) * 100, reset = number(h[`${prefix}-reset`]);
+		if ([usedPercent, reset].every(Number.isFinite) && usedPercent >= 0 && reset > 0) {
+			return { usedPercent, resetsAt: reset * 1000, capturedAt: now };
+		}
 	};
 	return { weekly: read("7d"), fiveHour: read("5h") };
 }
 
-// The public usage:v1 API reports reset times in milliseconds (Anthropic headers use seconds).
+// The public usage:v1 API reports reset times in milliseconds.
 export function codexUsage(result: unknown, model: Model, now: number): UsageWindows {
 	const r = object(result), report = object(r.report);
 	if (r.status !== "ready" || r.providerId !== "openai-codex" || report.providerId !== r.providerId ||
@@ -80,18 +72,15 @@ export function createSubscriptionUsage() {
 	let codex: unknown;
 	let pending: AbortController | undefined;
 	let nextReadAt = 0;
-	const clear = () => {
-		pending?.abort();
-		pending = undefined;
-		codex = undefined;
-		nextReadAt = 0;
-	};
 	return {
-		clear,
-		invalidateCodex() {
-			// The service can evict an expired report while publishing its replacement.
+		clear() {
+			pending?.abort();
+			pending = undefined;
 			codex = undefined;
+			nextReadAt = 0;
 		},
+		// The service can evict an expired report while publishing its replacement.
+		invalidateCodex: () => void (codex = undefined),
 		refresh(pi: ExtensionAPI, ctx: ExtensionContext, now = Date.now()) {
 			if (ctx.model?.provider !== "openai-codex" || now < nextReadAt) return;
 			pending?.abort();
@@ -100,13 +89,13 @@ export function createSubscriptionUsage() {
 			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
 			const session = ctx.sessionManager, sessionId = session.getSessionId();
 			nextReadAt = now + 30_000; // Retry unavailable reads, never on each render.
-			let open = true, offered = false;
+			let accepting = true; // only the first synchronous responder
 			pi.events.emit("usage:query:v1", {
 				session, sessionId, providerId: "openai-codex", refresh: true, signal,
 				respond(value: unknown) {
 					const reply = Promise.resolve(value).catch(() => undefined);
-					if (!open || offered) return false;
-					offered = true;
+					if (!accepting) return false;
+					accepting = false;
 					void reply.then(result => {
 						if (signal.aborted || pending !== controller || session.getSessionId() !== sessionId) return;
 						codex = result;
@@ -118,12 +107,11 @@ export function createSubscriptionUsage() {
 					return true;
 				},
 			});
-			open = false;
+			accepting = false;
 		},
 		observe(headers: Record<string, string>, now = Date.now()) {
-			const observed = anthropicUsage(headers, now);
-			if (observed.weekly) anthropic.weekly = observed.weekly;
-			if (observed.fiveHour) anthropic.fiveHour = observed.fiveHour;
+			const { weekly, fiveHour } = anthropicUsage(headers, now);
+			anthropic = { weekly: weekly ?? anthropic.weekly, fiveHour: fiveHour ?? anthropic.fiveHour };
 		},
 		label(model: Model | undefined, now = Date.now()): string {
 			if (!model) return "";

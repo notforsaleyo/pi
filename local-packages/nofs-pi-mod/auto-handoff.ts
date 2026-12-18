@@ -7,27 +7,29 @@ const NUDGE = "Context usage has reached the automatic handoff threshold. Do not
 export const AUTO_HANDOFF_TASK = "Continue only the unfinished work already requested by the user, from the recorded stopping point. Do not repeat completed work or expand the scope. Respect pending approvals and unanswered questions; if blocked or everything is complete, stop and wait for the user.";
 
 type Thresholds = { providers: Record<string, number>; models: Record<string, number> };
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	!!value && typeof value === "object" && !Array.isArray(value);
 
 export function parseThresholds(value: unknown): Thresholds {
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("설정은 객체여야 합니다.");
-	const result: Thresholds = { providers: {}, models: {} };
-	for (const key of ["providers", "models"] as const) {
-		const entries = (value as Record<string, unknown>)[key] ?? {};
-		if (!entries || typeof entries !== "object" || Array.isArray(entries)) throw new Error(`${key} 는 객체여야 합니다.`);
-		for (const [name, percent] of Object.entries(entries)) {
+	if (!isRecord(value)) throw new Error("설정은 객체여야 합니다.");
+	const table = (key: keyof Thresholds) => {
+		const entries = value[key] ?? {};
+		if (!isRecord(entries)) throw new Error(`${key} 는 객체여야 합니다.`);
+		// fromEntries 는 "__proto__" 같은 이름도 프로토타입이 아닌 자체 속성으로 만든다.
+		return Object.fromEntries(Object.entries(entries).map(([name, percent]) => {
 			if (typeof percent !== "number" || !Number.isFinite(percent) || percent <= 0 || percent >= 100) {
 				throw new Error(`${key}.${name}: 사용률은 0보다 크고 100보다 작은 숫자여야 합니다.`);
 			}
-			Object.defineProperty(result[key], name, { value: percent, enumerable: true });
-		}
-	}
-	return result;
+			return [name, percent];
+		}));
+	};
+	return { providers: table("providers"), models: table("models") };
 }
 
 export function handoffThreshold(config: Thresholds, provider: string, model: string): number | undefined {
 	const key = `${provider}/${model}`;
-	return Object.hasOwn(config.models, key) ? config.models[key]
-		: Object.hasOwn(config.providers, provider) ? config.providers[provider] : undefined;
+	if (Object.hasOwn(config.models, key)) return config.models[key];
+	if (Object.hasOwn(config.providers, provider)) return config.providers[provider];
 }
 
 export function nextHandoffName(name: string | undefined): string {
@@ -40,7 +42,7 @@ export function nextHandoffName(name: string | undefined): string {
 export function registerAutoHandoff(pi: ExtensionAPI, handoff: (ctx: ExtensionCommandContext) => Promise<boolean>) {
 	const state = { enabled: false, busy: false, disposed: false };
 	const g = globalThis as any;
-	let pending = false;
+	let pending = false; // 모델이 request_handoff 로 전환을 요청함
 	let nudged = false;
 	let interrupted = false;
 	let runningAuto = false;
@@ -56,10 +58,14 @@ export function registerAutoHandoff(pi: ExtensionAPI, handoff: (ctx: ExtensionCo
 		g.__piAutoHandoff = { enabled: state.enabled };
 		g.__piInputBox?.requestRender?.();
 	};
-	const setEnabled = (enabled: boolean) => {
-		pi.appendEntry(AUTO_HANDOFF_ENTRY, { enabled });
+	// on 상태에서 다시 on 하면 넛지 기록을 유지하고, off 또는 새로 켜기는 넛지를 다시 허용한다.
+	const apply = (enabled: boolean) => {
 		if (!enabled || !state.enabled) nudged = false;
 		state.enabled = enabled;
+	};
+	const setEnabled = (enabled: boolean) => {
+		pi.appendEntry(AUTO_HANDOFF_ENTRY, { enabled });
+		apply(enabled);
 		if (!enabled) pending = false;
 		render();
 	};
@@ -67,12 +73,8 @@ export function registerAutoHandoff(pi: ExtensionAPI, handoff: (ctx: ExtensionCo
 		state.enabled = false;
 		nudged = false;
 		for (const entry of ctx.sessionManager.getBranch()) {
-			if (entry.type === "custom" && entry.customType === AUTO_HANDOFF_ENTRY &&
-				typeof (entry.data as any)?.enabled === "boolean") {
-				const enabled = (entry.data as any).enabled;
-				if (!enabled || !state.enabled) nudged = false;
-				state.enabled = enabled;
-			}
+			const data = entry.type === "custom" && entry.customType === AUTO_HANDOFF_ENTRY ? entry.data as any : undefined;
+			if (typeof data?.enabled === "boolean") apply(data.enabled);
 			if (entry.type === "custom_message" && entry.customType === NUDGE_ENTRY && state.enabled) nudged = true;
 		}
 		if (!config) state.enabled = false;
@@ -80,6 +82,26 @@ export function registerAutoHandoff(pi: ExtensionAPI, handoff: (ctx: ExtensionCo
 		interrupted = false;
 		render();
 	};
+	// agent_settled 에서 예약한 무인자 /auto-handoff 호출이 실행한다.
+	const runAutomatic = async (ctx: ExtensionCommandContext) => {
+		pending = false;
+		if (ctx.hasPendingMessages()) return;
+		state.busy = runningAuto = true;
+		let switched = false;
+		try {
+			switched = await handoff(ctx);
+		} catch (error) {
+			if (state.disposed) throw error;
+			ctx.ui.notify(`자동 핸드오프 실패: ${(error as Error).message}`, "error");
+		} finally {
+			state.busy = runningAuto = false;
+			if (!switched && !state.disposed && state.enabled) {
+				setEnabled(false);
+				ctx.ui.notify("반복 실패를 막기 위해 자동 핸드오프를 껐습니다. 확인 후 /auto-handoff on 으로 다시 켜십시오.", "warning");
+			}
+		}
+	};
+
 	pi.on("session_start", (event, ctx) => {
 		restore(ctx);
 		firstResumeTurn = event.reason === "new" && state.enabled;
@@ -98,35 +120,10 @@ export function registerAutoHandoff(pi: ExtensionAPI, handoff: (ctx: ExtensionCo
 		getArgumentCompletions: (prefix) => ["on", "off"].filter((s) => s.startsWith(prefix)).map((value) => ({ value, label: value })),
 		handler: async (args, ctx) => {
 			const value = args.trim().toLowerCase();
-			// agent_settled 에서 예약한 무인자 호출만 자동 전환을 실행한다.
-			if (!value && pending && state.enabled && !state.busy && ctx.isIdle()) {
-				pending = false;
-				if (ctx.hasPendingMessages()) return;
-				state.busy = runningAuto = true;
-				let switched = false;
-				try {
-					switched = await handoff(ctx);
-				} catch (error) {
-					if (state.disposed) throw error;
-					ctx.ui.notify(`자동 핸드오프 실패: ${(error as Error).message}`, "error");
-				} finally {
-					state.busy = runningAuto = false;
-					if (!switched && !state.disposed && state.enabled) {
-						setEnabled(false);
-						ctx.ui.notify("반복 실패를 막기 위해 자동 핸드오프를 껐습니다. 확인 후 /auto-handoff on 으로 다시 켜십시오.", "warning");
-					}
-				}
-				return;
-			}
-			if (value !== "on" && value !== "off") {
-				ctx.ui.notify("사용법: /auto-handoff [on|off]", "info");
-				return;
-			}
-			if (value === "on" && !config) {
-				ctx.ui.notify(configError, "error");
-				return;
-			}
-			setEnabled(value === "on");
+			if (!value && pending && state.enabled && !state.busy && ctx.isIdle()) return runAutomatic(ctx);
+			if (value !== "on" && value !== "off") ctx.ui.notify("사용법: /auto-handoff [on|off]", "info");
+			else if (value === "on" && !config) ctx.ui.notify(configError, "error");
+			else setEnabled(value === "on");
 		},
 	});
 
@@ -175,7 +172,10 @@ export function registerAutoHandoff(pi: ExtensionAPI, handoff: (ctx: ExtensionCo
 		if (event.aborted && !interrupted) pending = false;
 		interrupted = false;
 		if (!pending || !state.enabled || state.busy) return;
-		if (ctx.hasPendingMessages()) { pending = false; return; }
+		if (ctx.hasPendingMessages()) {
+			pending = false;
+			return;
+		}
 		// 여기서 await 하면 settled 디스패치와 교착한다. 명령은 모든 핸들러 종료 후 실행된다.
 		pi.sendUserMessage("/auto-handoff", { expandPromptTemplates: true });
 	});

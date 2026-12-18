@@ -5,9 +5,15 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import purge from "./purge.ts";
+import tweaks from "./tweaks.ts";
 
-const extensionUrl = new URL("./purge.ts", import.meta.url).href;
+function purgeCommand(on: Function = () => {}) {
+	let handler: any;
+	tweaks({ on, registerShortcut() {}, registerCommand: (name: string, command: any) => {
+		if (name === "purge") handler = command.handler;
+	} } as any);
+	return handler;
+}
 
 test("purge deletes only the confirmed session after shutdown writers finish", async (t) => {
 	for (const scenario of ["delete", "missing", "cancel", "reload", "failure", "ephemeral"]) {
@@ -19,17 +25,17 @@ test("purge deletes only the confirmed session after shutdown writers finish", a
 			await writeFile(other, "keep other session");
 			if (scenario === "failure") await mkdir(file);
 			else if (!["missing", "ephemeral"].includes(scenario)) await writeFile(file, "original");
+			// Deletion happens on process exit, so the command runs in a child process.
 			const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
 				import assert from "node:assert/strict";
 				import { existsSync, writeFileSync } from "node:fs";
-				import purge from ${JSON.stringify(extensionUrl)};
-				const file = ${JSON.stringify(file)};
-				const scenario = ${JSON.stringify(scenario)};
-				let handler, shutdown;
-				let requested = false;
-				purge({
+				import tweaks from ${JSON.stringify(new URL("./tweaks.ts", import.meta.url).href)};
+				const [file, scenario] = ${JSON.stringify([file, scenario])};
+				let handler, shutdown, requested = false;
+				tweaks({
 					on: (event, fn) => { assert.equal(event, "session_shutdown"); shutdown = fn; },
-					registerCommand: (name, command) => { assert.equal(name, "purge"); handler = command.handler; },
+					registerShortcut() {},
+					registerCommand: (name, command) => { if (name === "purge") handler = command.handler; },
 				});
 				await handler("", {
 					hasUI: true, isIdle: () => true, hasPendingMessages: () => false,
@@ -52,9 +58,7 @@ test("purge deletes only the confirmed session after shutdown writers finish", a
 			assert.equal(existsSync(file), ["cancel", "reload", "failure"].includes(scenario));
 			assert.equal(await readFile(other, "utf8"), "keep other session");
 			if (scenario === "failure") assert.match(result.stderr, /Failed to delete the session file/);
-			if (["delete", "missing"].includes(scenario)) {
-				assert.match(result.stderr, /Session file deleted\. The resume instructions above no longer apply\./);
-			}
+			if (["delete", "missing"].includes(scenario)) assert.match(result.stderr, /Session file deleted\. The resume instructions above no longer apply\./);
 			if (scenario === "cancel") assert.equal(await readFile(file, "utf8"), "original");
 			if (scenario === "reload") assert.equal(await readFile(file, "utf8"), "last shutdown writer");
 		});
@@ -63,28 +67,19 @@ test("purge deletes only the confirmed session after shutdown writers finish", a
 
 test("purge rejects unsafe states without scheduling deletion or shutdown", async () => {
 	for (const scenario of ["args", "no-ui", "busy", "queued", "relative", "wrong-extension", "changed", "became-busy", "became-queued"]) {
-		let handler: any;
 		let confirmed = false;
 		const notices: string[] = [];
-		const file = join(tmpdir(), "current.jsonl");
-		purge({
-			on() {},
-			registerCommand: (_name: string, command: any) => { handler = command.handler; },
-		} as any);
-		await handler(scenario === "args" ? "--force" : "", {
+		await purgeCommand()(scenario === "args" ? "--force" : "", {
 			hasUI: scenario !== "no-ui",
 			isIdle: () => scenario !== "busy" && !(confirmed && scenario === "became-busy"),
 			hasPendingMessages: () => scenario === "queued" || (confirmed && scenario === "became-queued"),
 			sessionManager: {
 				getSessionFile: () => scenario === "relative" ? "relative.jsonl"
 					: scenario === "wrong-extension" ? join(tmpdir(), "project.ts")
-					: confirmed && scenario === "changed" ? join(tmpdir(), "replacement.jsonl") : file,
+					: join(tmpdir(), confirmed && scenario === "changed" ? "replacement.jsonl" : "current.jsonl"),
 				getSessionName: () => undefined,
 			},
-			ui: {
-				confirm: async () => { confirmed = true; return true; },
-				notify: (message: string) => notices.push(message),
-			},
+			ui: { confirm: async () => { confirmed = true; return true; }, notify: (message: string) => notices.push(message) },
 			shutdown: () => assert.fail(`must not shut down: ${scenario}`),
 		});
 		assert.equal(notices.length, scenario === "no-ui" ? 0 : 1, scenario);

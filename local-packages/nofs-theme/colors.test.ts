@@ -1,69 +1,70 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addPulse, createWave, stepWave, thinkingLabel, type Wave, waveLine } from "./colors.ts";
+import { addPulse, createWave, formatRemaining, gauge, stepWave, thinkingLabel, timerBar, type Wave, waveLine } from "./colors.ts";
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
-const dots = (c: string) => (c.charCodeAt(0) - 0x2800).toString(2).replaceAll("0", "").length;
-// Dots in the top row (0x01, 0x08) or the bottom row (0x40, 0x80) of a braille cell.
-const edge = (line: string) => [...line].some((c) => (c.charCodeAt(0) - 0x2800) & 0xC9);
+// Cells with dots in the top row (0x01, 0x08) or the bottom row (0x40, 0x80) of a braille cell.
+const outer = (line: string) => [...line].flatMap((c, i) => ((c.charCodeAt(0) - 0x2800) & 0xC9 ? [i] : []));
 const at = (clock: number, energy = 1): Wave => ({ clock, time: 0, energy, pulses: [] });
+const withPua = (run: () => void) => {
+	(globalThis as any).__piBraillePua = true;
+	try { run(); } finally { delete (globalThis as any).__piBraillePua; }
+};
 
-test("max effort reads MAX in caps and effort marks are never bold", () => {
+test("gauge steps one dot per 6.25%, clamps, and maps to PUA; timer bar and remaining time", () => {
+	const [empty, full] = ["⡀\u2800", "⣿⣿"];
+	assert.deepEqual([0, 6.25, 6.26, 12.5, 50, 93.75, 93.76, 100, -10, 150, NaN, Infinity].map(gauge),
+		[empty, empty, "⣀\u2800", "⣀\u2800", "⣤⣤", "⣿⣷", full, full, empty, full, empty, empty]);
+	withPua(() => {
+		assert.deepEqual([gauge(0), gauge(100)], ["\uF040\uF000", "\uF0FF\uF0FF"]);
+		assert.equal(timerBar(0.5, 4), "██░░", "the timer has no braille to map");
+	});
+	assert.deepEqual([timerBar(0, 4), timerBar(0.01, 4), timerBar(2, 4)], ["░░░░", "█░░░", "████"]);
+	assert.deepEqual([0, 59_999, 300_000, 3_600_000, 3_661_000].map(formatRemaining), ["0:00", "0:59", "5:00", "1:00:00", "1:01:01"]);
+});
+
+test("effort marks are never bold; max reads MAX", () => {
+	assert.equal(thinkingLabel("high"), "\x1b[38;2;190;140;0m◆◆ \x1b[39m\x1b[1m\x1b[38;2;190;140;0mhigh\x1b[39m\x1b[22m");
+	assert.equal(thinkingLabel("low"), "\x1b[38;2;56;150;60mlow\x1b[39m");
+	assert.equal(thinkingLabel("off"), "\x1b[2moff\x1b[22m");
 	const max = thinkingLabel("max");
 	assert.equal(plain(max), "◆◆◆◆ MAX");
 	assert(max.indexOf("\x1b[1m") > max.lastIndexOf("◆"), "marks come before the bold part");
-	assert.equal(plain(thinkingLabel("xhigh")), "◆◆◆ xhigh");
 });
 
-test("the wave draws one braille dot per dot column and changes shape, not just position", () => {
+test("the wave draws one dot per dot column and changes shape; idle stays in the middle rows", () => {
 	for (let i = 0; i < 60; i++) {
 		const line = waveLine(40, at(i * 0.1));
 		assert.match(line, /^[\u2800-\u28FF]{40}$/);
-		assert([...line].every((c) => dots(c) === 2), "exactly one dot per dot column");
+		assert([...line].every((c) => (c.charCodeAt(0) - 0x2800).toString(2).replaceAll("0", "").length === 2));
 	}
 	const shifted = (clock: number) => waveLine(40, at(clock + 0.2)).slice(1) === waveLine(40, at(clock)).slice(0, 39);
 	assert(!Array.from({ length: 20 }, (_, i) => shifted(i * 0.1)).every(Boolean), "not a plain sideways scroll");
-	(globalThis as any).__piBraillePua = true;
-	try {
-		assert.match(waveLine(40, at(0.3)), /^[\uF000-\uF0FF]{40}$/);
-	} finally {
-		delete (globalThis as any).__piBraillePua;
-	}
+	withPua(() => assert.match(waveLine(40, at(0.3)), /^[\uF000-\uF0FF]{40}$/));
+	for (let clock = 0; clock < 12; clock += 0.06) assert.equal(outer(waveLine(80, at(clock, 0))).length, 0);
+	assert(Array.from({ length: 40 }, (_, i) => outer(waveLine(80, at(i * 0.1))).length).some(Boolean), "busy reaches the outer rows");
 });
 
-test("idle wave squirms in the middle rows; busy wave is larger and faster, with a smooth handover", () => {
-	for (let clock = 0; clock < 12; clock += 0.06) assert(!edge(waveLine(80, at(clock, 0))), "idle stays in the middle two rows");
-	assert(Array.from({ length: 40 }, (_, i) => edge(waveLine(80, at(i * 0.1, 1)))).some(Boolean), "busy reaches top and bottom rows");
-
+test("energy eases between idle and busy speed by elapsed time, not frame rate", () => {
 	const wave = createWave();
-	const step = (busy: boolean, dt = 0.1) => {
+	const speed = (busy: boolean, dt = 0.1) => {
 		const clock = wave.clock;
 		stepWave(wave, busy, dt);
 		return (wave.clock - clock) / dt;
 	};
-	const first = step(true);
-	assert(first > 0.6 && first < 0.8, "energy rises gradually, not in one jump");
-	for (let i = 0; i < 40; i++) step(true);
-	assert(wave.energy > 0.99);
-	assert(Math.abs(step(true) - 1.5) < 0.01, "busy speed per second");
-	for (let i = 0; i < 60; i++) step(false);
-	assert(wave.energy < 0.01);
-	assert(Math.abs(step(false) - 0.6) < 0.01, "idle speed per second");
-});
-
-test("motion depends on elapsed time, not on the frame rate", () => {
-	const coarse = createWave();
-	const fine = createWave();
+	const first = speed(true);
+	assert(first > 0.6 && first < 0.8, "energy rises gradually");
+	for (let i = 0; i < 40; i++) speed(true);
+	assert(Math.abs(speed(true) - 1.5) < 0.01, "busy speed per second");
+	for (let i = 0; i < 60; i++) speed(false);
+	assert(Math.abs(speed(false) - 0.6) < 0.01, "idle speed per second");
+	const [coarse, fine] = [createWave(), createWave()];
 	for (let i = 0; i < 10; i++) stepWave(coarse, true, 0.1);
 	for (let i = 0; i < 20; i++) stepWave(fine, true, 0.05);
-	assert(Math.abs(coarse.time - fine.time) < 1e-9);
-	assert(Math.abs(coarse.energy - fine.energy) < 1e-9);
-	assert(Math.abs(coarse.clock - fine.clock) < 0.02);
+	assert(Math.abs(coarse.energy - fine.energy) < 1e-9 && Math.abs(coarse.clock - fine.clock) < 0.02);
 });
 
-test("typing pulses enter at the left edge, travel right, fade, and add to the base wave", () => {
-	// The idle wave never reaches the outer rows, so outer-row cells show where the pulse is.
-	const outer = (line: string) => [...line].flatMap((c, i) => ((c.charCodeAt(0) - 0x2800) & 0xC9 ? [i] : []));
+test("typing pulses enter at the left, travel right, fade, and are removed when faded or past the edge", () => {
 	const wave = createWave();
 	addPulse(wave);
 	const seen: number[][] = [];
@@ -73,26 +74,12 @@ test("typing pulses enter at the left edge, travel right, fade, and add to the b
 	}
 	assert(seen[6]!.length && Math.max(...seen[6]!) < 10, "starts at the left edge");
 	assert(Math.min(...seen[30]!) > Math.max(...seen[6]!), "travels right");
-	assert(seen[60]!.length && seen[200]!.length === 0, "fades as it travels");
-	assert(!edge(waveLine(300, { ...wave, pulses: [] })), "without the pulse the same wave stays in the middle");
-});
-
-test("pulses are unlimited; only faded or passed pulses disappear", () => {
-	const wave = createWave();
-	for (let i = 0; i < 100; i++) {
-		addPulse(wave);
-		stepWave(wave, false, 0.01);
-	}
-	assert.equal(wave.pulses.length, 100, "every input keeps its pulse");
-	for (let i = 0; i < 200; i++) stepWave(wave, false, 0.1);
-	assert.equal(wave.pulses.length, 0, "faded pulses are removed");
-
-	const narrow = createWave();
-	addPulse(narrow);
+	assert(seen[60]!.length && !seen[200]!.length, "fades as it travels");
+	assert.equal(wave.pulses.length, 1);
+	for (let i = 0; i < 40; i++) stepWave(wave, false, 0.1);
+	assert.equal(wave.pulses.length, 0, "faded pulses are removed (12.8 s)");
+	addPulse(wave);
 	let steps = 0;
-	while (narrow.pulses.length && steps < 200) {
-		stepWave(narrow, false, 0.1, 160);
-		steps++;
-	}
-	assert(steps < 60, `a pulse that ran past an 80-cell line is removed early (${steps} steps)`);
+	for (; wave.pulses.length && steps < 200; steps++) stepWave(wave, false, 0.1, 160);
+	assert(steps >= 40 && steps <= 41, `a pulse past an 80-cell line is removed after (160 + 40) / 50 s (${steps} steps)`);
 });

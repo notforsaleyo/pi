@@ -1,4 +1,5 @@
-// input-box.ts / footer.ts 공용 색 헬퍼. package.json 의 extensions 에 없으므로 확장으로 로드되지 않음
+// Shared drawing helpers for input-box.ts and footer.ts. Not listed in package.json, so never loaded as an extension.
+// The two extensions may get separate copies of this module: runtime state they share lives on globalThis.
 
 export type RGB = [number, number, number];
 
@@ -13,6 +14,10 @@ export const fg = (rgb: RGB, s: string) => `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[
 export const bold = (s: string) => `\x1b[1m${s}\x1b[22m`;
 export const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
 
+// /braille pua: draw braille (U+2800-28FF) with the font's PUA copies (U+F000-F0FF) instead.
+export const braille = (s: string) =>
+	(globalThis as any).__piBraillePua ? s.replace(/[\u2800-\u28FF]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xC800)) : s;
+
 // Context gauge: two braille cells (16 dots), filled from the bottom-left dot rightward, then row by row upward.
 // One dot per 6.25%; 0% still shows one dot.
 const GAUGE = [
@@ -22,36 +27,20 @@ const GAUGE = [
 	"⣷⣶", "⣿⣶", "⣿⣷", "⣿⣿",
 ];
 
-// /braille pua: draw braille (U+2800-28FF) with the font's PUA copies (U+F000-F0FF) instead.
-// Shared through globalThis because input-box.ts and footer.ts may load separate copies of this module.
-export const braille = (s: string) =>
-	(globalThis as any).__piBraillePua ? s.replace(/[\u2800-\u28FF]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xC800)) : s;
-
 export function gauge(percent: number): string {
 	const p = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
 	return braille(GAUGE[Math.max(0, Math.ceil(p / 6.25) - 1)]!);
 }
 
-const RAINBOW: RGB[] = [
-	[230, 57, 70],
-	[244, 140, 6],
-	[214, 170, 0],
-	[56, 176, 0],
-	[0, 150, 199],
-	[86, 90, 220],
-	[176, 70, 200],
-];
-
-export const ANIM_MS = 100; // 무지개 글자가 한 칸씩 도는 간격
-export const FRAME_MS = 50; // 애니메이션이 켜진 동안 화면 갱신 주기
+// ── Rainbow text (max effort) ──
+const RAINBOW: RGB[] = [[230, 57, 70], [244, 140, 6], [214, 170, 0], [56, 176, 0], [0, 150, 199], [86, 90, 220], [176, 70, 200]];
+export const ANIM_MS = 100; // the rainbow shifts one character per ANIM_MS
+export const FRAME_MS = 50; // redraw interval while animation is on
 let animationEnabled = true;
-export function setAnimationEnabled(enabled: boolean): void {
-	animationEnabled = enabled;
-}
+export const setAnimationEnabled = (enabled: boolean) => void (animationEnabled = enabled);
 
-// 끄면 기존의 고정 무지개색으로 표시한다.
-// 앞의 plain 글자(◆ 등)는 굵게 하지 않는다.
-export function rainbowLabel(text: string, plain = 0): string {
+// Animated: colors rotate and a shine runs across. Off: fixed rainbow. The first `plain` characters are not bold.
+function rainbowLabel(text: string, plain = 0): string {
 	const shift = animationEnabled ? Math.floor(Date.now() / ANIM_MS) : 0;
 	const shine = (shift % (text.length + 8)) - 2;
 	const chars = [...text].map((c, i) => {
@@ -63,42 +52,41 @@ export function rainbowLabel(text: string, plain = 0): string {
 	return chars.slice(0, plain).join("") + bold(chars.slice(plain).join(""));
 }
 
-// 추론 강도: low 초록 / medium 청록 / high 굵은 노랑 / xhigh 굵은 빨강 / max 무지개
-// medium 부터 ◆ 1개, 이후 단계마다 1개씩 추가. ◆ 는 굵게 하지 않고 단계 이름만 굵게 한다.
-const MARK = "◆";
-const THINKING: Record<string, { bolts: number; color?: RGB; bold?: boolean; label?: string }> = {
-	low: { bolts: 0, color: GREEN },
-	medium: { bolts: 1, color: TEAL },
-	high: { bolts: 2, color: YELLOW, bold: true },
-	xhigh: { bolts: 3, color: RED, bold: true },
-	max: { bolts: 4, label: "MAX" }, // 무지개
+// Thinking effort: low green / medium teal / high bold yellow / xhigh bold red / max rainbow "MAX".
+// One ◆ per step from medium; the marks are never bold, only the level name.
+const THINKING: Record<string, { marks: number; color?: RGB; bold?: boolean }> = {
+	low: { marks: 0, color: GREEN },
+	medium: { marks: 1, color: TEAL },
+	high: { marks: 2, color: YELLOW, bold: true },
+	xhigh: { marks: 3, color: RED, bold: true },
+	max: { marks: 4 },
 };
 
 export function thinkingLabel(level: string): string {
 	const t = THINKING[level];
 	if (!t) return dim(level);
-	const marks = t.bolts ? `${MARK.repeat(t.bolts)} ` : "";
-	const name = t.label ?? level;
-	if (!t.color) return rainbowLabel(marks + name, marks.length);
-	return (marks ? fg(t.color, marks) : "") + (t.bold ? bold(fg(t.color, name)) : fg(t.color, name));
+	const marks = t.marks ? `${"◆".repeat(t.marks)} ` : "";
+	if (!t.color) return rainbowLabel(`${marks}MAX`, marks.length);
+	const name = fg(t.color, level);
+	return (marks ? fg(t.color, marks) : "") + (t.bold ? bold(name) : name);
 }
 
-// ── 입력창 하단 물결 ──
-// 점 열 x(칸 x 2)마다 y = 진폭 * chop + Σ 타이핑 파동 을 braille 4행 중 하나에 찍는다. 시간은 초 단위(deltatime).
-// 평소엔 진폭 0.45/속도 0.6 으로 가운데 두 행에서 꾸물거리고, 작업 중엔 1/1.5. energy 가 초당 1.6 비율로 따라간다.
-// chop = 0.55 sin(2π(x/26 - clock/2)) + 0.45 sin(2π(x/17 + clock/1.4)). 덧셈정리로 풀어 x 쪽 sin/cos 는 폭마다 한 번만 계산한다.
-// 타이핑 파동: 왼쪽 끝에서 초당 50 점 열로 달리며 5초에 걸쳐 잦아드는 물결 묶음(가우스 폭 10 x 코사인 간격 16).
-// 모양은 1/100 열 간격 표로 미리 계산해 두고 중심 ±30 열 안만 더한다(그 밖은 0.0002 미만). 잦아들었거나 화면을 지나가면 지운다.
+// ── Input box bottom wave ──
+// Per dot column x (cell x 2): y = amplitude * chop + Σ typing pulses, drawn as one dot in one of the 4 braille rows.
+// Time is in seconds. Idle: amplitude 0.45 / speed 0.6 in the middle rows; busy: 1 / 1.5. energy eases at 1.6 per second.
+// chop = 0.55 sin(2π(x/26 - clock/2)) + 0.45 sin(2π(x/17 + clock/1.4)), expanded so the x-side sin/cos is computed once per width.
+// Typing pulse: a wave packet (gaussian width 10 x cosine length 16) running right from the left edge at 50 dot columns/s,
+// fading over 5 s. Its shape is tabulated at 1/100 column steps and only added within ±30 columns of the center (beyond: < 0.0002).
 const TAU = 2 * Math.PI;
 const SHAPE = Float64Array.from({ length: 6001 }, (_, i) => Math.exp(-(((i - 3000) / 1000) ** 2)) * Math.cos((TAU * (i - 3000)) / 1600));
-const DOT = [0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80]; // 왼쪽 열 위→아래, 오른쪽 열 위→아래
-let grid = { n: -1, y: new Float64Array(0), basis: [] as Float64Array[] }; // 폭이 바뀔 때만 다시 만든다
+const DOT = [0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80]; // left column top→bottom, right column top→bottom
+let grid = { n: -1, y: new Float64Array(0), basis: [] as Float64Array[] }; // rebuilt only when the width changes
 
 export const createWave = () => ({ clock: 0, time: 0, energy: 0, pulses: [] as number[] });
 export type Wave = ReturnType<typeof createWave>;
 export const addPulse = (w: Wave) => void w.pulses.push(w.time);
 
-// dt = 지난 프레임 뒤 흐른 초, cols = 화면 폭(점 열). 1.3e^(-age/5) < 0.1 이면 잦아든 것(12.8초).
+// dt = seconds since the last step, cols = screen width in dot columns. A pulse has faded when 1.3e^(-age/5) < 0.1 (12.8 s).
 export function stepWave(w: Wave, busy: boolean, dt: number, cols = Infinity): void {
 	w.energy += (+busy - w.energy) * (1 - Math.exp(-1.6 * dt));
 	w.clock += (0.6 + 0.9 * w.energy) * dt;
@@ -123,20 +111,14 @@ export function waveLine(cells: number, w: Wave): string {
 	return braille(out);
 }
 
-// ── 캐시 타이머 ──
-// 막대 문자: 채움 █ / 빈칸 braille ⣿. 색은 부르는 쪽에서 모드 색 하나로 칠한다 (모양으로만 구분)
-const FULL = "█";
-const EMPTY = "⣿";
-
+// ── Cache timer ── bar of filled █ / empty ░ (told apart by shape; the caller paints it in one color)
 export function timerBar(frac: number, cells: number): string {
 	const filled = frac <= 0 ? 0 : Math.ceil(Math.min(1, frac) * cells);
-	return FULL.repeat(filled) + braille(EMPTY.repeat(cells - filled));
+	return "█".repeat(filled) + "░".repeat(cells - filled);
 }
 
+const pad2 = (n: number) => String(n).padStart(2, "0");
 export function formatRemaining(ms: number): string {
 	const s = Math.max(0, Math.floor(ms / 1000));
-	if (s >= 3600) {
-		return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-	}
-	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+	return s >= 3600 ? `${Math.floor(s / 3600)}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}` : `${Math.floor(s / 60)}:${pad2(s % 60)}`;
 }

@@ -7,29 +7,21 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 //
 // 프롬프트 캐시 보존: 시스템 프롬프트(agent_modes)는 고정, 현재 모드만 매 요청 끝 reminder 로 알린다.
 
-const esc = (codes: string) => (s: string) => `\x1b[${codes}m${s}\x1b[0m`;
+// style: bold + 모드 색 글씨 (배경 없음)
+const defineMode = (label: string, r: number, g: number, b: number) =>
+	({ label, rgb: [r, g, b], style: (s: string) => `\x1b[1;38;2;${r};${g};${b}m${s}\x1b[0m` });
 
+// 선언 순서 = 순환 순서 (자유도 오름차순)
 const MODES = {
-	plan: {
-		label: "PLAN",
-		style: esc("1;38;2;97;175;239"), // bold, 파랑 글씨 (배경 없음)
-		rgb: [97, 175, 239],
-	},
-	spec: {
-		label: "SPEC",
-		style: esc("1;38;2;198;120;221"), // bold, 보라 글씨
-		rgb: [198, 120, 221],
-	},
-	bash: {
-		label: "BASH",
-		style: esc("1;38;2;224;108;117"), // bold, 빨강 글씨
-		rgb: [224, 108, 117],
-	},
-} as const;
+	plan: defineMode("PLAN", 97, 175, 239), // 파랑
+	spec: defineMode("SPEC", 198, 120, 221), // 보라
+	bash: defineMode("BASH", 224, 108, 117), // 빨강
+};
 
 type ModeId = keyof typeof MODES;
+type ModeChange = { at: number; mode: ModeId };
 
-const IDS = Object.keys(MODES) as ModeId[]; // 선언 순서 = 순환 순서 (자유도 오름차순)
+const IDS = Object.keys(MODES) as ModeId[];
 const DEFAULT: ModeId = "plan";
 const ENTRY = "agent-mode";
 const REMINDER = "agent-mode-reminder";
@@ -58,10 +50,8 @@ A mode switch is a signal. Moving to BASH means the user accepts the plan or spe
 - Verify your work by running it when you can.
 - Still ask before destructive or hard-to-reverse actions: deleting files, force-push, installing or removing packages.`;
 
-const reminderBlock = (id: ModeId) => ({
-	type: "text" as const,
-	text: `<system-reminder>Current mode: ${MODES[id].label}</system-reminder>`,
-});
+const reminderBlock = (id: ModeId) =>
+	({ type: "text" as const, text: `<system-reminder>Current mode: ${MODES[id].label}</system-reminder>` });
 
 /**
  * 요청에 reminder 를 붙인다. 결과는 세션에 저장된 데이터(메시지와 모드 변경 entry 의 timestamp)만으로 정해지므로
@@ -71,29 +61,30 @@ const reminderBlock = (id: ModeId) => ({
  * - user 메시지: 보낸 시점의 모드(modeAt)를 붙인다.
  * - 턴 도중 모드가 바뀐 경우: 바뀐 뒤 처음 오는 toolResult 에 새 모드를 붙인다. 한 번 붙으면 위치가 고정된다.
  */
-export function annotateMessages(messages: any[], changes: { at: number; mode: ModeId }[]): any[] {
-	const modeAt = (t: number): ModeId => {
-		let found: ModeId = DEFAULT;
-		for (const c of changes) if (c.at <= t) found = c.mode;
-		return found;
-	};
+export function annotateMessages(messages: any[], changes: ModeChange[]): any[] {
+	const modeAt = (t: number) => changes.findLast((c) => c.at <= t)?.mode ?? DEFAULT;
 	let prevTs: number | undefined;
 	return messages.map((m: any) => {
-		const ts = typeof m.timestamp === "number" ? m.timestamp : undefined;
+		if (typeof m.timestamp !== "number") return m;
 		const before = prevTs;
-		if (ts !== undefined) prevTs = ts;
-		if (ts === undefined) return m;
+		const now = modeAt(m.timestamp);
+		prevTs = m.timestamp;
 		if (m.role === "user") {
 			const content = typeof m.content === "string" ? [{ type: "text" as const, text: m.content }] : m.content;
-			return { ...m, content: [...content, reminderBlock(modeAt(ts))] };
+			return { ...m, content: [...content, reminderBlock(now)] };
 		}
-		if (m.role === "toolResult" && before !== undefined && Array.isArray(m.content)) {
-			const now = modeAt(ts);
-			if (now !== modeAt(before)) return { ...m, content: [...m.content, reminderBlock(now)] };
+		if (m.role === "toolResult" && before !== undefined && Array.isArray(m.content) && now !== modeAt(before)) {
+			return { ...m, content: [...m.content, reminderBlock(now)] };
 		}
 		return m;
 	});
 }
+
+// 세션에 저장된 모드 변경 기록 (entry 순서)
+const modeChanges = (ctx: ExtensionContext): ModeChange[] =>
+	(ctx.sessionManager.getEntries() as any[])
+		.filter((e) => e.type === "custom" && e.customType === ENTRY && e.data?.mode in MODES)
+		.map((e) => ({ at: Date.parse(e.timestamp), mode: e.data.mode }));
 
 export default function (pi: ExtensionAPI) {
 	// Subagents follow their task, role, and project instructions without interactive modes.
@@ -107,32 +98,24 @@ export default function (pi: ExtensionAPI) {
 		const m = MODES[mode];
 		// local-packages/nofs-theme/input-box.ts 가 읽어서 입력창 테두리/색에 반영
 		g.__piAgentMode = { id: mode, label: m.label, rgb: m.rgb, style: m.style };
-		if (g.__piInputBox?.active) {
-			ctx.ui.setWidget("agent-mode", undefined);
-			g.__piInputBox.requestRender?.();
-		} else {
-			// 커스텀 입력창이 없을 때만 입력창 위에 따로 표시
-			ctx.ui.setWidget("agent-mode", [m.style(m.label)]);
-		}
-	};
-
-	const setMode = (next: ModeId, ctx: ExtensionContext) => {
-		mode = next;
-		pi.appendEntry(ENTRY, { mode });
-		render(ctx);
+		// 커스텀 입력창이 없을 때만 입력창 위에 따로 표시
+		const boxActive = g.__piInputBox?.active;
+		ctx.ui.setWidget("agent-mode", boxActive ? undefined : [m.style(m.label)]);
+		if (boxActive) g.__piInputBox.requestRender?.();
 	};
 
 	pi.on("session_start", (_event, ctx) => {
-		mode = DEFAULT;
-		for (const e of ctx.sessionManager.getEntries() as any[]) {
-			if (e.type === "custom" && e.customType === ENTRY && e.data?.mode in MODES) mode = e.data.mode;
-		}
+		mode = modeChanges(ctx).at(-1)?.mode ?? DEFAULT;
 		render(ctx);
 	});
 
 	pi.registerShortcut("shift+tab", {
 		description: `Cycle agent mode (${IDS.join("/")})`,
-		handler: async (ctx) => setMode(IDS[(IDS.indexOf(mode) + 1) % IDS.length], ctx),
+		handler: async (ctx) => {
+			mode = IDS[(IDS.indexOf(mode) + 1) % IDS.length];
+			pi.appendEntry(ENTRY, { mode });
+			render(ctx);
+		},
 	});
 
 	pi.on("before_agent_start", (event) => {
@@ -143,16 +126,9 @@ export default function (pi: ExtensionAPI) {
 	// custom_message 로 저장하면 투영(projection)이 만들어질 때마다 새 객체가 되어
 	// pi 의 캐시 워머가 "conversation context changed" 로 멈춘다.
 	// 어떤 메시지도 한 번 붙은 reminder 가 나중에 바뀌지 않게 한다(annotateMessages 참고).
+	// 예전 버전이 저장해 둔 reminder 는 중복되므로 요청에서만 뺀다.
 	pi.on("context", (event, ctx) => {
-		const changes: { at: number; mode: ModeId }[] = [];
-		for (const e of ctx.sessionManager.getEntries() as any[]) {
-			if (e.type === "custom" && e.customType === ENTRY && e.data?.mode in MODES) {
-				changes.push({ at: Date.parse(e.timestamp), mode: e.data.mode });
-			}
-		}
-
-		// 예전 버전이 저장해 둔 reminder 는 중복되므로 요청에서만 뺀다.
 		const messages = event.messages.filter((m: any) => !(m.role === "custom" && m.customType === REMINDER));
-		return { messages: annotateMessages(messages, changes) };
+		return { messages: annotateMessages(messages, modeChanges(ctx)) };
 	});
 }

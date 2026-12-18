@@ -1,6 +1,6 @@
 import { access, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { AUTO_HANDOFF_ENTRY, AUTO_HANDOFF_TASK, nextHandoffName, registerAutoHandoff } from "./auto-handoff.ts";
 
 // /handoff [이름] (--purge) (--force) (-- 작업): 현재 세션(따뜻한 캐시)에 핸드오프 노트를 쓰게 하고,
@@ -14,6 +14,8 @@ import { AUTO_HANDOFF_ENTRY, AUTO_HANDOFF_TASK, nextHandoffName, registerAutoHan
 // /handover [--defer]: handoff.md 를 읽어 메시지로 전송하고 파일을 삭제한다.
 //   idle 상태에서만 보내며, 원문이 영속 세션에 저장된 것을 확인한 뒤 삭제한다.
 //   --defer 는 실행한 명령을 사용자 메시지로 기록하고, 노트를 무응답 custom 메시지로 저장한다.
+// /fresh [--purge] [이름]: 빈 새 세션을 만들고 직전 이름은 모델에 전달하지 않는 UI 알림으로 표시한다.
+//   --purge 는 /handoff 와 같다.
 // 프롬프트 지시문과 전체 흐름은 default-anton/pi-handoff (Apache-2.0) 를 참고했다.
 
 const TIMEOUT_MS = 5 * 60 * 1000;
@@ -22,6 +24,30 @@ const DELIVERY_CHECK_MS = 1500;
 const MODEL_ENTRY = "handoff-model";
 const LINEAGE_ENTRY = "auto-handoff-lineage";
 const USAGE = "/handoff [다음 세션 이름] (--purge) (--force) (-- 다음 세션에서 할 일)";
+const AUTO_FOCUS = "Focus on the current task and the conversation since that task began. Exclude earlier discussions unrelated to the current task. Retain earlier context only when it directly affects the current task's requirements, decisions, constraints, or pending approvals. Do not treat unrelated earlier requests as unfinished work to resume.";
+const AUTO_NOTE = "For this automatic handoff, include the user's actual goal, unfinished steps, exact stopping point, completed results, and pending approvals/questions. The generic continuation task below does not describe the original request; preserve its specifics here.";
+
+const INSTRUCTIONS = `You are writing a handoff note for another AI agent with NO access to this chat.
+
+Extract only the context needed to continue the work from this conversation.
+
+Rules:
+- Be tight and token-efficient.
+- Use only concrete facts from this conversation.
+- Prefer specifics: file paths, symbols, commands, errors, outputs, decisions.
+- Include constraints/invariants only when explicit, non-negotiable, and relevant.
+- Include line numbers only if known from this conversation.
+- Omit irrelevant history and broad retrospectives.
+- Do not invent missing details.
+- If a critical detail is unknown, say so briefly and include the smallest verification step.
+- Do not write a plan unless one already exists in this conversation.
+- Do not call tools.
+- The next agent starts with the same system prompt, project instructions (AGENTS.md and similar), skills list, and tool definitions. Do NOT repeat or summarize any of that: no response-style rules, no commit rules, no mode descriptions, no tool lists.
+- Write the note in English, regardless of the language used in this conversation. Keep file paths, identifiers, and quoted error messages verbatim.
+
+Output:
+- Markdown only.
+- Handoff context only (do not restate the task).`;
 
 export function parseHandoffArgs(args: string) {
 	const optionAt = args.indexOf("--");
@@ -48,30 +74,24 @@ export function parseHandoffArgs(args: string) {
 
 const handoffPath = (cwd: string) => join(cwd, ".pi", "handoff.md");
 const exists = (p: string) => access(p).then(() => true, () => false);
-
-const INSTRUCTIONS = `You are writing a handoff note for another AI agent with NO access to this chat.
-
-Extract only the context needed to continue the work from this conversation.
-
-Rules:
-- Be tight and token-efficient.
-- Use only concrete facts from this conversation.
-- Prefer specifics: file paths, symbols, commands, errors, outputs, decisions.
-- Include constraints/invariants only when explicit, non-negotiable, and relevant.
-- Include line numbers only if known from this conversation.
-- Omit irrelevant history and broad retrospectives.
-- Do not invent missing details.
-- If a critical detail is unknown, say so briefly and include the smallest verification step.
-- Do not write a plan unless one already exists in this conversation.
-- Do not call tools.
-- The next agent starts with the same system prompt, project instructions (AGENTS.md and similar), skills list, and tool definitions. Do NOT repeat or summarize any of that: no response-style rules, no commit rules, no mode descriptions, no tool lists.
-- Write the note in English, regardless of the language used in this conversation. Keep file paths, identifiers, and quoted error messages verbatim.
-
-Output:
-- Markdown only.
-- Handoff context only (do not restate the task).`;
-
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const isUser = (e: SessionEntry) => e.type === "message" && (e.message as any).role === "user";
+
+// newSession 이후에는 ctx 가 이전 세션을 가리키지 않으므로 미리 저장한다. --purge 를 적용할 수 없으면 null.
+function sessionFileBefore(ctx: ExtensionCommandContext, purge: boolean): string | undefined | null {
+	const file = ctx.sessionManager.getSessionFile();
+	if (!purge || file?.includes(`${sep}sessions${sep}`)) return file;
+	ctx.ui.notify("현재 세션 파일 경로를 확인할 수 없어 --purge 를 적용할 수 없습니다. 중단합니다.", "error");
+	return null;
+}
+
+async function unlinkOrWarn(ctx: ExtensionContext, file: string, failure: string) {
+	try {
+		await unlink(file);
+	} catch (error) {
+		ctx.ui.notify(`${failure}: ${(error as Error).message}`, "warning");
+	}
+}
 
 function messageText(entry: SessionEntry): string {
 	if (entry.type !== "message") return "";
@@ -89,21 +109,19 @@ function messageText(entry: SessionEntry): string {
 function findNote(branch: SessionEntry[], from: number, request: string): string | null | undefined {
 	let requestAt = -1;
 	for (let i = branch.length - 1; i >= from; i--) {
-		const e = branch[i]!;
-		if (e.type === "message" && (e.message as any).role === "user" && messageText(e).startsWith(request.slice(0, 200))) {
+		if (isUser(branch[i]!) && messageText(branch[i]!).startsWith(request.slice(0, 200))) {
 			requestAt = i;
 			break;
 		}
 	}
 	if (requestAt === -1) return undefined; // 아직 요청이 세션에 기록되지 않음
 	// 요약 도중 들어온 사용자 요청의 답변을 핸드오프 노트로 오인하지 않는다.
-	if (branch.slice(requestAt + 1).some((e) => e.type === "message" && (e.message as any).role === "user")) return null;
+	if (branch.slice(requestAt + 1).some(isUser)) return null;
 	for (let i = branch.length - 1; i > requestAt; i--) {
 		const e = branch[i]!;
 		if (e.type !== "message" || (e.message as any).role !== "assistant") continue;
 		if ((e.message as any).stopReason !== "stop") return null;
-		const text = messageText(e);
-		return text || null;
+		return messageText(e) || null;
 	}
 	return undefined; // 아직 응답 없음
 }
@@ -123,6 +141,30 @@ async function waitForNote(ctx: ExtensionCommandContext, from: number, request: 
 }
 
 export default function (pi: ExtensionAPI) {
+	pi.registerCommand("fresh", {
+		description: "Start a named new session (usage: /fresh [--purge] [new session name])",
+		handler: async (args, ctx) => {
+			const purge = /^--purge(\s|$)/.test(args.trim());
+			const name = purge ? args.trim().slice("--purge".length).trim() : args.trim();
+			if (!name) {
+				ctx.ui.notify("사용법: /fresh [--purge] [새 세션 이름]", "info");
+				return;
+			}
+			const previousName = ctx.sessionManager.getSessionName() || "이름 없음";
+			const oldFile = sessionFileBefore(ctx, purge);
+			if (oldFile === null) return;
+			await ctx.newSession({
+				setup: async (sessionManager) => {
+					sessionManager.appendSessionInfo(name);
+				},
+				withSession: async (newCtx) => {
+					newCtx.ui.notify(`직전 세션: ${previousName}${purge ? " (삭제됨)" : ""}`, "info");
+					if (purge && oldFile) await unlinkOrWarn(newCtx, oldFile, "이전 세션 삭제에 실패했습니다");
+				},
+			});
+		},
+	});
+
 	const auto = registerAutoHandoff(pi, async (ctx) => !!await runHandoff({
 		name: nextHandoffName(ctx.sessionManager.getSessionName()),
 		purge: false, force: false, task: AUTO_HANDOFF_TASK,
@@ -145,83 +187,65 @@ export default function (pi: ExtensionAPI) {
 	const runHandoff = async (parsed: NonNullable<ReturnType<typeof parseHandoffArgs>>, ctx: ExtensionCommandContext, automatic = false) => {
 		const notify = (message: string, level: "info" | "warning" | "error") => ctx.ui.notify(message, level);
 		const { name, purge, force, task } = parsed;
+		const stopped = () => auto.disposed || (automatic && !auto.enabled);
 
 		const file = handoffPath(ctx.cwd);
 		if (!force && (await exists(file))) {
 			notify(`${file} 이(가) 이미 있습니다. 아직 /handover 로 소비되지 않은 핸드오프일 수 있어 중단합니다. 덮어쓰려면 /handoff [다음 세션 이름] --force 를 사용하십시오.`, "warning");
 			return;
 		}
-
 		if (!ctx.model) {
 			notify("모델이 선택되어 있지 않습니다.", "error");
 			return;
 		}
-
-		// newSession 이후에는 ctx 가 이전 세션을 가리키지 않으므로 미리 저장한다.
-		const oldFile = ctx.sessionManager.getSessionFile();
-		if (purge && (!oldFile || !oldFile.includes(`${sep}sessions${sep}`))) {
-			notify("현재 세션 파일 경로를 확인할 수 없어 --purge 를 적용할 수 없습니다. 중단합니다.", "error");
-			return;
-		}
+		const oldFile = sessionFileBefore(ctx, purge);
+		if (oldFile === null) return;
 
 		await ctx.waitForIdle();
-		if (auto.disposed || (automatic && !auto.enabled)) return;
+		if (stopped()) return;
 
 		// 수동 실행에서만 요약 중점을 묻는다.
-		let focus = automatic
-			? "Focus on the current task and the conversation since that task began. Exclude earlier discussions unrelated to the current task. Retain earlier context only when it directly affects the current task's requirements, decisions, constraints, or pending approvals. Do not treat unrelated earlier requests as unfinished work to resume."
-			: "";
+		let focus = automatic ? AUTO_FOCUS : "";
 		if (!automatic && ctx.hasUI) {
-			const NONE = "작성 안 함";
 			const WRITE = "직접 작성";
-			const choice = await ctx.ui.select("요약 중점 (노트 작성에만 쓰이고 다음 세션에는 전달되지 않습니다)", [NONE, WRITE]);
-			if (choice === undefined) {
+			const choice = await ctx.ui.select("요약 중점 (노트 작성에만 쓰이고 다음 세션에는 전달되지 않습니다)", ["작성 안 함", WRITE]);
+			const text = choice === WRITE ? await ctx.ui.editor("요약 중점을 입력하십시오:", "") : "";
+			if (choice === undefined || text === undefined) {
 				notify("핸드오프를 취소했습니다.", "info");
 				return;
 			}
-			if (choice === WRITE) {
-				const text = await ctx.ui.editor("요약 중점을 입력하십시오:", "");
-				if (text === undefined) {
-					notify("핸드오프를 취소했습니다.", "info");
-					return;
-				}
-				focus = text.trim();
-			}
+			focus = text.trim();
 		}
 
 		let request = INSTRUCTIONS;
-		if (automatic) request += "\n\nFor this automatic handoff, include the user's actual goal, unfinished steps, exact stopping point, completed results, and pending approvals/questions. The generic continuation task below does not describe the original request; preserve its specifics here.";
+		if (automatic) request += `\n\n${AUTO_NOTE}`;
 		if (focus) request += `\n\nFocus for this note:\n${focus}`;
 		if (task) request += `\n\nTask for the next agent:\n${task}`;
 		const from = ctx.sessionManager.getBranch().length;
 
 		pi.sendUserMessage(request, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
 		notify("핸드오프 노트를 만드는 중...", "info");
-		const active = () => !auto.disposed && (!automatic || auto.enabled);
-		const note = await waitForNote(ctx, from, request, active);
-		if (!active()) return;
+		const note = await waitForNote(ctx, from, request, () => !stopped());
+		if (stopped()) return;
 		if (!note) {
 			notify("핸드오프 노트를 받지 못했습니다. 현재 세션은 그대로 둡니다.", "error");
 			return;
 		}
 
-		const content = task ? `${note}\n\n---\n\n## Task\n${task}` : note;
-
 		try {
 			await mkdir(dirname(file), { recursive: true });
-			await writeFile(file, content, { encoding: "utf8", flag: force ? "w" : "wx" });
+			await writeFile(file, task ? `${note}\n\n---\n\n## Task\n${task}` : note, { encoding: "utf8", flag: force ? "w" : "wx" });
 		} catch (error) {
 			notify(`handoff.md 저장에 실패했습니다: ${(error as Error).message}. 현재 세션은 그대로 둡니다.`, "error");
 			return;
 		}
 
-		if (auto.disposed || (automatic && !auto.enabled)) return;
+		if (stopped()) return;
 		if (automatic && ctx.hasPendingMessages()) {
 			notify("대기 중인 사용자 입력이 있어 자동 전환을 중단했습니다. 핸드오프 노트는 보존합니다.", "warning");
 			return;
 		}
-		const entries = ctx.sessionManager.getEntries();
-		const modeEntry = entries.findLast((e) => e.type === "custom" && e.customType === "agent-mode" &&
+		const modeEntry = ctx.sessionManager.getEntries().findLast((e) => e.type === "custom" && e.customType === "agent-mode" &&
 			["plan", "spec", "bash"].includes((e.data as any)?.mode));
 		const mode = modeEntry?.type === "custom" ? (modeEntry.data as { mode: string }).mode : "plan";
 		const selection = { provider: ctx.model.provider, id: ctx.model.id, thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel() };
@@ -247,31 +271,21 @@ export default function (pi: ExtensionAPI) {
 				}
 			},
 			withSession: async (newCtx) => {
-				if (automatic) {
-					newCtx.ui.setEditorText(draft);
-					if (newCtx.model?.provider !== selection.provider || newCtx.model?.id !== selection.id ||
-						!(globalThis as any).__piAutoHandoff?.enabled) {
-						newCtx.ui.notify("계승 상태를 복원하지 못해 자동 재개를 중단했습니다. 노트는 보존합니다.", "error");
-						return;
-					}
-					try {
-						await unlink(file);
-					} catch (error) {
-						newCtx.ui.notify(`핸드오프 노트 정리에 실패했습니다: ${(error as Error).message}`, "warning");
-					}
-					newCtx.ui.notify(`${name} 세션에서 이어서 진행합니다.`, "info");
-					await newCtx.sendUserMessage(task);
+				if (!automatic) {
+					newCtx.ui.setEditorText("/handover");
+					if (purge && oldFile) await unlinkOrWarn(newCtx, oldFile, "이전 세션 삭제에 실패했습니다");
+					newCtx.ui.notify(`핸드오프를 ${file} 에 저장했습니다. Enter 로 /handover 를 실행하십시오.`, "info");
 					return;
 				}
-				newCtx.ui.setEditorText("/handover");
-				if (purge && oldFile) {
-					try {
-						await unlink(oldFile);
-					} catch (error) {
-						newCtx.ui.notify(`이전 세션 삭제에 실패했습니다: ${(error as Error).message}`, "warning");
-					}
+				newCtx.ui.setEditorText(draft);
+				if (newCtx.model?.provider !== selection.provider || newCtx.model?.id !== selection.id ||
+					!(globalThis as any).__piAutoHandoff?.enabled) {
+					newCtx.ui.notify("계승 상태를 복원하지 못해 자동 재개를 중단했습니다. 노트는 보존합니다.", "error");
+					return;
 				}
-				newCtx.ui.notify(`핸드오프를 ${file} 에 저장했습니다. Enter 로 /handover 를 실행하십시오.`, "info");
+				await unlinkOrWarn(newCtx, file, "핸드오프 노트 정리에 실패했습니다");
+				newCtx.ui.notify(`${name} 세션에서 이어서 진행합니다.`, "info");
+				await newCtx.sendUserMessage(task);
 			},
 		});
 
@@ -321,6 +335,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			auto.busy = true;
 			const file = handoffPath(ctx.cwd);
+			const changed = () => ctx.ui.notify("핸드오프 파일이 변경되어 삭제하지 않았습니다.", "warning");
 			try {
 				const raw = await readFile(file, "utf8");
 				const text = raw.trim();
@@ -352,7 +367,7 @@ export default function (pi: ExtensionAPI) {
 					const current = await readFile(file, "utf8");
 					if (auto.disposed || ctx.sessionManager.getSessionId() !== sessionId) return;
 					if (current === raw) await unlink(file);
-					else ctx.ui.notify("핸드오프 파일이 변경되어 삭제하지 않았습니다.", "warning");
+					else changed();
 					if (!auto.disposed) ctx.ui.notify("노트를 세션에 저장했습니다. 모델은 호출하지 않았습니다. 종료 후 pi --resume 으로 다시 열 수 있습니다.", "info");
 					return;
 				}
@@ -362,15 +377,13 @@ export default function (pi: ExtensionAPI) {
 				const deadline = Date.now() + DELIVERY_CHECK_MS;
 				while (!auto.disposed && Date.now() < deadline) {
 					if (ctx.sessionManager.getSessionId() !== sessionId || ctx.sessionManager.getSessionFile() !== sessionFile) return;
-					const delivered = sessionFile && ctx.sessionManager.getBranch().some((entry) =>
-						!previous.has(entry.id) && entry.type === "message" && entry.message.role === "user" && messageText(entry) === text);
-					if (delivered) {
+					if (!sessionFile) break;
+					if (ctx.sessionManager.getBranch().some((entry) => !previous.has(entry.id) && isUser(entry) && messageText(entry) === text)) {
 						// Do not remove a note replaced while delivery was pending.
 						if (await readFile(file, "utf8") === raw) await unlink(file);
-						else ctx.ui.notify("핸드오프 파일이 변경되어 삭제하지 않았습니다.", "warning");
+						else changed();
 						return;
 					}
-					if (!sessionFile) break;
 					await sleep(POLL_MS);
 				}
 				if (!auto.disposed) ctx.ui.notify("노트의 영속 저장을 확인하지 못해 파일을 보존했습니다. 전달 여부를 확인한 뒤 재시도하십시오.", "warning");

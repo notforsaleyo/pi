@@ -12,7 +12,7 @@ test("guard permits strings, comments and Windows find.exe syntax", async () => 
     "# grep; sed\nWrite-Output ok", "Write-Output '<# ; grep #>'",
     "<# grep; <# sed #> awk #> Write-Output ok",
     'find /C /V "" input.txt', 'find "foo" input.txt',
-    'find "-name" input.txt', 'Write-Output foo | find "foo"',
+    'find "-name" input.txt', 'Write-Output foo | find "foo"', "Write-Output a & grep",
   ]) assert.equal(await check(command), undefined, command);
 });
 
@@ -22,7 +22,7 @@ test("guard still blocks actual unsupported commands across separators and comme
     "Write-Output ok # comment; sed\ngrep foo",
     "<# comment #> grep foo", "Write-Output ok | grep foo",
     "Write-Output ok && grep foo", "Write-Output ok || grep foo",
-    "find . -name '*.ts'", "find . -type f", "rm -rf tmp",
+    "find . -name '*.ts'", "find . -type f", "rm -rf tmp", "rmdir -FR tmp",
   ]) assert.equal((await check(command))?.block, true, command);
 });
 

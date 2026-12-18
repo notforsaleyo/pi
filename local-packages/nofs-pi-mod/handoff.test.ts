@@ -1,15 +1,33 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import handoff, { parseHandoffArgs } from "./handoff.ts";
 
-test("handoff separates the trimmed name, options, and opaque task", () => {
+function load(api: object = {}) {
+	const commands = new Map<string, any>();
+	const events = new Map<string, Function[]>();
+	handoff({
+		on: (name: string, fn: Function) => events.set(name, [...events.get(name) ?? [], fn]),
+		registerTool() {},
+		registerCommand: (name: string, command: any) => commands.set(name, command.handler),
+		...api,
+	} as any);
+	return { run: (name: string, args: string, ctx: object) => commands.get(name)(args, ctx), events };
+}
+
+async function tempDir(t: any) {
+	const dir = await mkdtemp(join(tmpdir(), "pi-handoff-test-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	return dir;
+}
+
+test("handoff separates the trimmed name, options and opaque task, and rejects malformed input before any work", async () => {
 	const cases = [
 		["  다음  세션 이름  ", "다음  세션 이름", false, false, ""],
 		["이름 --purge", "이름", true, false, ""],
-		["이름 --force", "이름", false, true, ""],
 		["이름 --purge --force -- 테스트부터 확인", "이름", true, true, "테스트부터 확인"],
 		["이름\t--force\t--purge\t", "이름", true, true, ""],
 		["이름 --", "이름", false, false, ""],
@@ -19,39 +37,24 @@ test("handoff separates the trimmed name, options, and opaque task", () => {
 	for (const [input, name, purge, force, task] of cases) {
 		assert.deepEqual(parseHandoffArgs(input), { name, purge, force, task }, input);
 	}
-});
-
-test("handoff rejects missing names and malformed options before doing any work", async () => {
-	let handler: any;
-	handoff({ on() {}, registerTool() {}, registerCommand: (name: string, command: any) => {
-		if (name === "handoff") handler = command.handler;
-	} } as any);
+	const { run } = load();
 	for (const input of ["", "  ", "--purge", "-- 작업", "이름 --unknown", "이름 --forceful", "이름 --purge 작업"]) {
 		assert.equal(parseHandoffArgs(input), null, input);
 		const notices: string[] = [];
-		await handler(input, { ui: { notify: (message: string) => notices.push(message) } });
+		await run("handoff", input, { ui: { notify: (message: string) => notices.push(message) } });
 		assert.equal(notices.length, 1);
 		assert.match(notices[0]!, /사용법:/);
 	}
 });
 
-test("handoff names the replacement session and keeps focus separate from the task", async (t) => {
-	const cwd = await mkdtemp(join(tmpdir(), "pi-handoff-test-"));
-	t.after(() => rm(cwd, { recursive: true, force: true }));
-	let handler: any;
-	const branch: any[] = [];
-	let request = "";
-	let sessionName = "";
-	let editorText = "";
-	let focusPrompts = 0;
+test("manual handoff names an unrelated new session and keeps focus separate from the task", async (t) => {
+	const cwd = await tempDir(t);
+	const branch: any[] = [{ type: "custom", customType: "agent-mode", data: { mode: "spec" } }];
 	const inherited: Record<string, unknown> = {};
-	branch.push({ type: "custom", customType: "agent-mode", data: { mode: "spec" } });
-	handoff({
-		on() {},
-		registerTool() {},
-		registerCommand: (name: string, command: any) => {
-			if (name === "handoff") handler = command.handler;
-		},
+	let request = "";
+	let editorText = "";
+	let options: any;
+	const { run } = load({
 		sendUserMessage: (text: string) => {
 			request = text;
 			branch.push(
@@ -59,34 +62,105 @@ test("handoff names the replacement session and keeps focus separate from the ta
 				{ type: "message", message: { role: "assistant", content: "Handoff context", stopReason: "stop" } },
 			);
 		},
-	} as any);
-	await handler("  다음  세션  -- 작업\n--purge --force -- 그대로 전달", {
+	});
+	await run("handoff", "  다음  세션  -- 작업\n--purge --force -- 그대로 전달", {
 		cwd, model: { provider: "anthropic", id: "test" }, thinkingLevel: "high", hasUI: true,
-		ui: {
-			notify() {},
-			select: async () => { focusPrompts++; return "직접 작성"; },
-			editor: async () => "요약 중점",
-		},
+		ui: { notify() {}, select: async () => "직접 작성", editor: async () => "요약 중점" },
 		isIdle: () => true,
 		waitForIdle: async () => {},
-		sessionManager: { getSessionFile: () => undefined, getBranch: () => branch, getEntries: () => branch },
-		newSession: async ({ setup, withSession }: any) => {
-			await setup({
-				appendSessionInfo: (name: string) => { sessionName = name; },
+		sessionManager: { getSessionFile: () => join(cwd, "old.jsonl"), getBranch: () => branch, getEntries: () => branch },
+		newSession: async (o: any) => {
+			options = o;
+			await o.setup({
+				appendSessionInfo: (name: string) => { inherited.name = name; },
 				appendCustomEntry: (key: string, value: unknown) => { inherited[key] = value; },
 			});
-			await withSession({ ui: { notify() {}, setEditorText: (text: string) => { editorText = text; } } });
+			await o.withSession({ ui: { notify() {}, setEditorText: (text: string) => { editorText = text; } } });
 			return { cancelled: false };
 		},
 	});
-	assert.equal(sessionName, "다음  세션");
+	assert.equal(options.parentSession, undefined);
+	assert.deepEqual(inherited, {
+		name: "다음  세션",
+		"agent-mode": { mode: "spec" },
+		"auto-handoff": { enabled: false },
+		"handoff-model": { provider: "anthropic", id: "test", thinkingLevel: "high" },
+	});
 	assert.equal(editorText, "/handover");
-	assert.deepEqual(inherited["agent-mode"], { mode: "spec" });
-	assert.deepEqual(inherited["auto-handoff"], { enabled: false });
-	assert.deepEqual(inherited["handoff-model"], { provider: "anthropic", id: "test", thinkingLevel: "high" });
-	assert.equal(focusPrompts, 1);
-	assert.match(request, /Focus for this note:\n요약 중점/);
-	assert.match(request, /Task for the next agent:\n작업\n--purge --force -- 그대로 전달$/);
-	assert.equal(await readFile(join(cwd, ".pi", "handoff.md"), "utf8"),
-		"Handoff context\n\n---\n\n## Task\n작업\n--purge --force -- 그대로 전달");
+	assert.match(request, /^You are writing a handoff note/);
+	assert.match(request, /\n\nFocus for this note:\n요약 중점\n\nTask for the next agent:\n작업\n--purge --force -- 그대로 전달$/);
+	assert.equal(await readFile(join(cwd, ".pi", "handoff.md"), "utf8"), "Handoff context\n\n---\n\n## Task\n작업\n--purge --force -- 그대로 전달");
+});
+
+test("handover rejects bad options, busy and queued sessions before reading or sending", async () => {
+	const { run } = load({ sendUserMessage() { assert.fail("must not send"); } });
+	for (const args of ["", "--defer"]) {
+		for (const [idle, pending] of [[false, false], [true, true]]) {
+			const notices: string[] = [];
+			await run("handover", args, { isIdle: () => idle, hasPendingMessages: () => pending, ui: { notify: (s: string) => notices.push(s) } });
+			assert.match(notices.join(), /대기 입력을 마친 뒤/);
+		}
+	}
+	for (const args of ["--deferr", "--defer --defer", "--defer now"]) {
+		const notices: string[] = [];
+		await run("handover", args, { ui: { notify: (s: string) => notices.push(s) } });
+		assert.deepEqual(notices, ["사용법: /handover [--defer]"]);
+	}
+});
+
+test("handover preserves the note if its session changes or is disposed during delivery", async (t) => {
+	for (const stop of ["switch", "dispose"] as const) {
+		const cwd = await tempDir(t);
+		const file = join(cwd, ".pi/handoff.md");
+		await mkdir(join(cwd, ".pi"));
+		await writeFile(file, "Note");
+		let sessionId = "original";
+		let disposed = false;
+		const entries: any[] = [];
+		const { run, events } = load({
+			sendUserMessage() {
+				entries.push({ id: "new", type: "message", message: { role: "user", content: "Note" } });
+				if (stop === "switch") sessionId = "replacement";
+				else {
+					disposed = true;
+					for (const fn of events.get("session_shutdown")!) fn();
+				}
+			},
+		});
+		await run("handover", "", {
+			cwd, isIdle: () => true, hasPendingMessages: () => false,
+			ui: { notify() { assert(!disposed, "must not use a disposed UI"); } },
+			sessionManager: {
+				getSessionId() { assert(!disposed); return sessionId; },
+				getSessionFile: () => join(cwd, "session.jsonl"), getBranch: () => entries,
+			},
+		});
+		assert.equal(await readFile(file, "utf8"), "Note");
+	}
+});
+
+test("fresh names a new session, reports the previous one and purges only a standard session file", async (t) => {
+	const dir = await tempDir(t);
+	const sessions = join(dir, "sessions");
+	await mkdir(sessions);
+	for (const [args, file, notices] of [
+		["", undefined, ["사용법: /fresh [--purge] [새 세션 이름]"]],
+		["--purge 이름", join(dir, "outside.jsonl"), ["현재 세션 파일 경로를 확인할 수 없어 --purge 를 적용할 수 없습니다. 중단합니다."]],
+		["새 이름", join(sessions, "keep.jsonl"), ["새 이름", "직전 세션: 이전"]],
+		["--purge  새 이름 ", join(sessions, "old.jsonl"), ["새 이름", "직전 세션: 이전 (삭제됨)"]],
+	] as const) {
+		if (file) await writeFile(file, "");
+		const seen: string[] = [];
+		const notify = (s: string) => seen.push(s);
+		await load().run("fresh", args, {
+			ui: { notify },
+			sessionManager: { getSessionName: () => "이전", getSessionFile: () => file },
+			newSession: async ({ setup, withSession }: any) => {
+				await setup({ appendSessionInfo: (name: string) => seen.push(name) });
+				await withSession({ ui: { notify } });
+			},
+		});
+		assert.deepEqual(seen, notices, args);
+		if (file) assert.equal(existsSync(file), !args.startsWith("--purge") || !file.includes(sessions), args);
+	}
 });

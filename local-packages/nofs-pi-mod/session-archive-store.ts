@@ -54,30 +54,23 @@ export async function sessionFolders(root: string): Promise<string[]> {
 
 // link() refuses an existing destination atomically; rename() may overwrite it.
 // Remove the source only after linking succeeds, rolling back on removal failure.
-export async function moveSession(
-	agentDir: string,
-	source: string,
-	from: SessionArea,
-	activeFile?: string,
-): Promise<string> {
+export async function moveSession(agentDir: string, source: string, from: SessionArea, activeFile?: string): Promise<string> {
 	const target = counterpart(agentDir, source, from);
 	if (activeFile && (samePath(source, activeFile) || samePath(target, activeFile))) {
 		throw new Error("현재 열린 세션은 이동할 수 없습니다.");
 	}
 
-	const sourceRoot = join(agentDir, from);
-	const targetRoot = dirname(dirname(target));
-	await assertDirectory(sourceRoot);
+	await assertDirectory(join(agentDir, from));
 	await assertDirectory(dirname(source));
 	const before = await lstat(source);
 	if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
 		throw new Error("일반 단일 세션 파일만 이동할 수 있습니다. 링크 또는 중복 이동 상태를 확인하십시오.");
 	}
 
-	await mkdir(targetRoot, { recursive: true });
-	await assertDirectory(targetRoot);
-	await mkdir(dirname(target), { recursive: true });
-	await assertDirectory(dirname(target));
+	for (const dir of [dirname(dirname(target)), dirname(target)]) {
+		await mkdir(dir, { recursive: true });
+		await assertDirectory(dir);
+	}
 
 	try {
 		await link(source, target);

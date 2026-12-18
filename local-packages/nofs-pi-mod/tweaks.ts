@@ -2,9 +2,22 @@ import { unlinkSync, writeSync } from "node:fs";
 import { extname, isAbsolute } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+// thinking-cycle-backward.ts 는 pi-ai 런타임 import 가 있어 따로 둔다 (이 파일은 SDK 없이 테스트한다).
 export default function (pi: ExtensionAPI) {
-	let pendingFile: string | undefined;
+	// Shift+Del: 입력창 전부 지우기
+	pi.registerShortcut("shift+delete", {
+		description: "Clear the input editor",
+		handler: async (ctx) => ctx.ui.setEditorText(""),
+	});
 
+	// /exit: /quit 의 alias
+	pi.registerCommand("exit", {
+		description: "Quit Pi (alias of /quit)",
+		handler: async (_args, ctx) => ctx.shutdown(),
+	});
+
+	// /purge: 확인 후 현재 세션 파일만 영구 삭제하고 종료한다.
+	let pendingFile: string | undefined;
 	pi.on("session_shutdown", (event) => {
 		const file = pendingFile;
 		pendingFile = undefined;
