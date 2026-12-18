@@ -10,27 +10,31 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { createSubscriptionUsage } from "./subscription-usage.ts";
 import { type EditorTheme, type TUI, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
-	ANIM_MS,
+	FRAME_MS,
 	setAnimationEnabled,
 	bold,
-	contextStep,
 	dim,
 	fg,
 	formatRemaining,
+	gauge,
 	type RGB,
 	thinkingLabel,
+	addPulse,
+	createWave,
+	stepWave,
 	timerBar,
-	timerColor,
+	waveLine,
 } from "./colors.ts";
 
 // 입력창 + 채팅 내 메시지 박스 (위아래 가로선만, 좌우 세로선 없음 → 복사할 때 안 끼게)
-//   ──  PLAN  ── 󰝦 11% ───────────────────────────
+//   ── PLAN ── ⣀⠀ 11% ── 4:32 ███⣿⣿ ────────── auto-handoff ──
 //
 //   입력 내용
 //
 //   claude-opus-4  anthropic  high
-//   ────────────────────────────────────────────────
-// - 위 테두리: 에이전트 모드 라벨(nofs-agent-modes 가 globalThis.__piAgentMode 로 전달) + 컨텍스트 사용률
+//   ⠒⠊⠉⠉⠑⠒⠤⢄⣀⣀⡠⠤⠒⠊⠉⠉⠑⠒⠤⢄⣀⣀⡠⠤⠒⠊⠉⠉⠑⠒⠤⢄⣀⣀⡠⠤⠒⠊⠉⠉⠑⠒⠤⢄⣀⣀⡠⠤  (움직이는 braille 물결, /animation off 면 위와 같은 ─ 선)
+// - 위 테두리: 에이전트 모드 라벨(nofs-agent-modes 가 globalThis.__piAgentMode 로 전달) + 컨텍스트 사용률 + 캐시 타이머,
+//   오른쪽 끝에는 자동 핸드오프가 켜진 동안만 auto-handoff
 // - 테두리는 모드 색, 내부 배경은 터미널 기본 배경 (모드 tint 없음)
 // - 채팅의 내 메시지: 검은 가로선 + 옅은 회색 배경, 사용자 이름 없음
 
@@ -131,11 +135,19 @@ export default function (pi: ExtensionAPI) {
 		update();
 		g.__piWorkingTimer = setInterval(update, 180);
 	}
-	pi.on("agent_start", (_event, ctx) => startWorkingIndicator(ctx));
-	pi.on("agent_settled", stopWorkingIndicator);
+	// 에이전트가 일하는 동안 하단 물결이 커지고 빨라진다.
+	let agentBusy = false;
+	pi.on("agent_start", (_event, ctx) => {
+		agentBusy = true;
+		startWorkingIndicator(ctx);
+	});
+	pi.on("agent_settled", () => {
+		agentBusy = false;
+		stopWorkingIndicator();
+	});
 
 	pi.registerCommand("animation", {
-		description: "Toggle name/max effort animation: /animation [on|off] (session only)",
+		description: "Toggle name/max effort and input wave animation: /animation [on|off] (session only)",
 		handler: async (args, ctx) => {
 			const value = args.trim().toLowerCase();
 			if (value && value !== "on" && value !== "off") {
@@ -146,7 +158,22 @@ export default function (pi: ExtensionAPI) {
 			setAnimationEnabled(animation);
 			restartDisplayTimer?.();
 			g.__piInputBox?.requestRender?.();
-			ctx.ui.notify(`무지개 애니메이션 ${animation ? "켜짐" : "꺼짐"} (현재 세션)`, "info");
+			ctx.ui.notify(`애니메이션(무지개, 물결) ${animation ? "켜짐" : "꺼짐"} (현재 세션)`, "info");
+		},
+	});
+
+	// 폰트의 PUA 사본(U+F000~F0FF)과 표준 braille(U+2800~28FF) 사이를 /reload 없이 전환. pi 가 끝날 때까지 유지
+	pi.registerCommand("braille", {
+		description: "Switch braille glyphs: /braille [pua|std] (pua = font copies at U+F000; kept until pi exits)",
+		handler: async (args, ctx) => {
+			const value = args.trim().toLowerCase();
+			if (value && value !== "pua" && value !== "std") {
+				ctx.ui.notify("사용법: /braille [pua|std]", "warning");
+				return;
+			}
+			g.__piBraillePua = value ? value === "pua" : !g.__piBraillePua;
+			g.__piInputBox?.requestRender?.();
+			ctx.ui.notify(`braille 글리프: ${g.__piBraillePua ? "PUA (U+F000~F0FF)" : "표준 (U+2800~28FF)"}`, "info");
 		},
 	});
 
@@ -185,11 +212,19 @@ export default function (pi: ExtensionAPI) {
 		showCacheTimer = supportsCacheTimer(ctx.model?.provider);
 		currentProvider = ctx.model?.provider;
 		// 애니메이션과 카운트다운이 하나의 갱신 루프를 공유한다.
+		// 물결은 이 루프에서만 흐른 시간(deltatime)만큼 전진한다. 입력 등 다른 이유로 다시 그려져도 빨라지지 않는다.
+		const wave = createWave();
+		let waveCols = Infinity; // 마지막으로 그린 폭(점 열). 오른쪽 끝을 지난 타이핑 파동을 지우는 데 쓴다
+		agentBusy = !ctx.isIdle();
 		restartDisplayTimer = () => {
 			if (g.__piCacheDisplayTimer) clearInterval(g.__piCacheDisplayTimer);
+			let lastStep = Date.now();
 			g.__piCacheDisplayTimer = setInterval(() => {
-				const lastAssistantAt: number | undefined = g.__piCacheTimerAt;
 				const now = Date.now();
+				// 실제 흐른 시간만큼 움직인다. 이벤트 루프가 오래 멈춘 뒤에도 한꺼번에 튀지 않게 0.2초로 자른다.
+				if (animation) stepWave(wave, agentBusy, Math.min(0.2, (now - lastStep) / 1000), waveCols);
+				lastStep = now;
+				const lastAssistantAt: number | undefined = g.__piCacheTimerAt;
 				const refreshUsage = now - lastUsageRender >= 5000;
 				if (refreshUsage) {
 					lastUsageRender = now;
@@ -199,7 +234,7 @@ export default function (pi: ExtensionAPI) {
 					now - lastAssistantAt <= ttlSeconds(timerCfg.seconds) * 1000 + 1000)) {
 					shared.requestRender?.();
 				}
-			}, animation ? ANIM_MS : 1000);
+			}, animation ? FRAME_MS : 1000);
 		};
 		restartDisplayTimer();
 		ctx.ui.setWidget("agent-mode", undefined); // 모드 라벨은 테두리에 표시
@@ -227,40 +262,31 @@ export default function (pi: ExtensionAPI) {
 						return;
 					}
 				}
+				const before = this.getText();
 				super.handleInput(data);
+				// 타이핑으로 내용이 바뀌면 하단 물결에 왼쪽 끝에서 파동을 하나 보낸다.
+				if (animation && this.getText() !== before) addPulse(wave);
 			}
 
 			private contextLabel(border: (s: string) => string): string {
 				const usage = ctx.getContextUsage();
-				const [icon] = contextStep(usage?.percent ?? 0);
+				const icon = gauge(usage?.percent ?? 0);
 				const prefix = `${border(icon)} `;
 				if (usage?.percent == null) return prefix + dim(border("?"));
 				return prefix + bold(border(`${Math.round(usage.percent)}%`));
 			}
 
-			// 캐시 워밍 아이콘 (nofs-pi-mod/cache-warmer.ts 가 globalThis.__piWarm 으로 전달). 너드 폰트 아이콘 뒤에는 공백 1칸.
-			// off 󰑗 / once 󰑘 / on 󰑖 : 색은 현재 모드 색 (모양으로만 구분)
-			private warmIcon(border: (s: string) => string): string {
-				const warm = g.__piWarm as { mode: "off" | "once" | "on" } | undefined;
-				if (!warm) return "";
-				const icon = warm.mode === "on" ? "\u{F0456}" : warm.mode === "once" ? "\u{F0458}" : "\u{F0457}";
-				return bold(border(`${icon} `));
-			}
-
-			// 캐시 타이머 구간: 3:56  ████░░░░ 󰑗  (구분 문자 없이 공백만)
-			private cacheTimer(border: (s: string) => string, withWarm = true): string {
+			// 캐시 타이머 구간: 3:56 ████⣿⣿⣿⣿  (구분 문자 없이 공백 1칸, 숫자와 막대 모두 모드 색)
+			private cacheTimer(border: (s: string) => string): string {
 				if (!showCacheTimer) return "";
 				const parts: string[] = [];
 				const lastAssistantAt: number | undefined = g.__piCacheTimerAt; // 마지막 어시스턴트 응답 시각 = 프롬프트 캐시 갱신 시점
 				if (lastAssistantAt !== undefined) {
 					const ttl = ttlSeconds(timerCfg.seconds) * 1000;
 					const left = Math.max(0, ttl - (Date.now() - lastAssistantAt));
-					const frac = left / ttl;
-					parts.push(bold(fg(timerColor(frac), formatRemaining(left))) + " ");
-					parts.push(timerBar(frac, timerCfg.width));
+					parts.push(bold(border(formatRemaining(left))));
+					parts.push(border(timerBar(left / ttl, timerCfg.width)));
 				}
-				const icon = withWarm ? this.warmIcon(border) : "";
-				if (icon) parts.push(icon);
 				return parts.join(" ");
 			}
 
@@ -291,30 +317,30 @@ export default function (pi: ExtensionAPI) {
 				this.mouseGeometry = { width: inner, height: raw.length, bodyRows: visibleCount, menuRows: below.length };
 
 				const mode = g.__piAgentMode as
-					| { label: string; icon: string; rgb: RGB; style: (s: string) => string }
+					| { label: string; rgb: RGB; style: (s: string) => string }
 					| undefined;
 				const border = inputBorder(mode?.rgb);
 				const row = (text: string) => boxRow(text, inner, "");
 
-				// 위 테두리: ── [MODE] ── [context icon] N% ────────
-				const modeLabel = mode ? mode.style(` ${mode.icon} ${mode.label} `) : "";
+				// 위 테두리: ── [MODE] ── [context gauge] N% ────────
+				const modeLabel = mode ? mode.style(mode.label) : ""; // 모드 색 볼드 글자만 (배경 없음)
 				const left = `${border(`${LINE}${LINE} `)}${modeLabel}${border(` ${LINE}${LINE} `)}${this.contextLabel(border)}${border(" ")}`;
-				// 캐시 타이머는 공간이 충분할 때만: ── PLAN ── 󰝦 11% ── 4:32 ▰▰▰▱▱ ────
-				// 공간이 모자라면 워밍 아이콘부터 빼고, 그래도 안 되면 구간 전체를 뺀다.
+				// 오른쪽 끝: ── auto-handoff ── (자동 핸드오프가 켜진 동안만, 볼드).
+				// 캐시 타이머는 공간이 충분할 때만: ── PLAN ── ⣀⠀ 11% ── 4:32 ███⣿⣿ ────
+				// 가운데 선이 2칸 이상 남아야 하며, 모자라면 타이머부터 빼고 그다음 auto-handoff 를 뺀다.
+				const room = (s: string) => width - visibleWidth(s) >= 2;
+				const handoff = border(` ${bold("auto-handoff")} ${LINE}${LINE}`);
+				const right = g.__piAutoHandoff?.enabled && room(left + handoff) ? handoff : "";
 				let head = left;
-				for (const withWarm of [true, false]) {
-					const timer = this.cacheTimer(border, withWarm);
-					if (!timer) continue;
+				const timer = this.cacheTimer(border);
+				if (timer) {
 					const timerPart = `${border(`${LINE}${LINE} `)}${timer}${border(" ")}`;
-					if (width - visibleWidth(left) - visibleWidth(timerPart) >= 2) {
-						head = left + timerPart;
-						break;
-					}
+					if (room(left + timerPart + right)) head = left + timerPart;
 				}
-				const top = truncateToWidth(`${head}${border(LINE.repeat(Math.max(0, width - visibleWidth(head))))}`, width, "");
-				// nf-md-handshake: 자동 핸드오프가 켜진 동안만 하단 왼쪽에 표시한다.
-				const bottomLeft = g.__piAutoHandoff?.enabled ? `${LINE}${LINE} \u{F1218} ` : "";
-				const bottom = border(bottomLeft + LINE.repeat(Math.max(0, width - visibleWidth(bottomLeft))));
+				const fill = border(LINE.repeat(Math.max(0, width - visibleWidth(head) - visibleWidth(right))));
+				const top = truncateToWidth(`${head}${fill}${right}`, width, "");
+				waveCols = width * 2;
+				const bottom = border(animation ? waveLine(width, wave) : LINE.repeat(width));
 
 				const model = ctx.model;
 				let meta = model

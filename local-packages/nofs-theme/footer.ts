@@ -2,19 +2,17 @@ import { basename } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { BLUE, contextStep, fg, GREEN, RED, YELLOW } from "./colors.ts";
+import { BLUE, fg, gauge, GREEN, RED, YELLOW } from "./colors.ts";
 import { gitLabel, watchGitStatus, type GitStatus } from "./footer-git.ts";
 
 // One-line footer:
-//   <folder> - <session name>   <git status>   <context icon> <used>/<total> - <cache: session> - <cache: last 5 turns>
-// Needs a Nerd Font for the icons.
+//   <folder> - <session name>   <git status>   <context gauge> <used>/<total> - <cache icon> <session ratio> - <last 5 turns ratio>
 
 const ICON = {
-	folder: "\uf07b",
-	branch: "\uf126",
-	noGit: "\uf05e",
-	cache: "\uf1c0",
-	cacheRecent: "\uf017",
+	folder: "⌂",
+	branch: "⎇",
+	noGit: "∅",
+	cache: "✅",
 };
 
 // "Recent" cache ratio = token-weighted moving average over the last N assistant messages.
@@ -91,9 +89,9 @@ export default function (pi: ExtensionAPI) {
 						: theme.fg("dim", `${ICON.branch} ${footerData.getGitBranch() ?? "git"} ?`);
 
 				// right: context - cache ratio (session) - cache ratio (recent)
-				const ratioStyle = (icon: string, read: number, total: number) => {
+				const ratioStyle = (prefix: string, read: number, total: number) => {
 					const ratio = total > 0 ? (read / total) * 100 : undefined;
-					const text = `${icon} ${ratio === undefined ? "--" : `${ratio.toFixed(1)}%`}`;
+					const text = `${prefix}${ratio === undefined ? "--" : `${ratio.toFixed(1)}%`}`;
 					return ratio === undefined
 						? theme.fg("dim", text)
 						: fg(ratio >= 95 ? BLUE : ratio >= 90 ? GREEN : ratio >= 80 ? YELLOW : RED, text);
@@ -101,7 +99,7 @@ export default function (pi: ExtensionAPI) {
 				const ratioStyled =
 					ratioStyle(ICON.cache, cacheRead, input + cacheRead + cacheWrite) +
 					theme.fg("dim", " - ") +
-					ratioStyle(ICON.cacheRecent, recentRead, recentTotal);
+					ratioStyle("", recentRead, recentTotal);
 				const sep = theme.fg("dim", " - ");
 				const context = ctx.getContextUsage();
 				const current = context?.tokens == null ? "--" : fmt(context.tokens);
@@ -109,8 +107,8 @@ export default function (pi: ExtensionAPI) {
 				const total = capacity == null ? "--" : fmt(capacity);
 				const percent = context?.percent ?? (context?.tokens != null && capacity != null && capacity > 0
 					? context.tokens / capacity * 100 : 0);
-				const [icon, color] = contextStep(percent);
-				const right = fg(color, icon) + theme.fg("text", ` ${current}/${total}`) + sep + ratioStyled;
+				// The context gauge is always black.
+				const right = fg([0, 0, 0], gauge(percent)) + theme.fg("text", ` ${current}/${total}`) + sep + ratioStyled;
 
 				const lw = visibleWidth(left);
 				const mw = visibleWidth(mid);

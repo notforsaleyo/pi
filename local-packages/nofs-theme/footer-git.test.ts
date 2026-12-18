@@ -206,7 +206,7 @@ test("real Git and filesystem watcher detect an external file creation", async (
 });
 
 test("footer renders context slices and existing cache ratios, with requested Git colors", async () => {
-	const { contextStep } = await import("./colors.ts");
+	const { gauge, timerBar } = await import("./colors.ts");
 	// Execute the extension against a small UI host, without loading Pi or touching the user's session.
 	const source = stripTypeScriptTypes(fs.readFileSync(new URL("./footer.ts", import.meta.url), "utf8"))
 		.replace(/^import[^;]+;\r?$/gm, "")
@@ -215,7 +215,7 @@ test("footer renders context slices and existing cache ratios, with requested Gi
 	const colored: Array<{ color: number[]; text: string }> = [];
 	let gitChanged: (status: unknown) => void;
 	const sandbox = {
-		...colors, contextStep, basename: () => "repo", gitLabel,
+		...colors, gauge, basename: () => "repo", gitLabel,
 		fg(color: number[], text: string) { colored.push({ color, text }); return text; },
 		visibleWidth: (text: string) => text.length,
 		truncateToWidth: (text: string, width: number) => text.slice(0, width),
@@ -244,35 +244,44 @@ test("footer renders context slices and existing cache ratios, with requested Gi
 		gitChanged!({ branch: "main", dirty, ahead: 2, behind });
 		colored.length = 0;
 		const line = component!.render(200)[0]!;
-		assert(line.includes("\u{F0A9E} 32.1k/200.0k"));
-		assert.equal(line.match(/90\.0%/g)?.length, 2);
+		assert(line.includes("⌂ repo"));
+		assert(line.includes("⎇ main"));
+		assert(line.includes("⣀⡀ 32.1k/200.0k"));
+		assert(line.includes("✅90.0% - 90.0%"));
 		assert(!line.includes("must-not-appear") && !line.includes("999"));
 		assert.deepEqual(colored[0]!.color, color);
 	}
-	const icons = ["\u{F0766}", "\u{F0A9E}", "\u{F0A9F}", "\u{F0AA0}", "\u{F0AA1}", "\u{F0AA2}", "\u{F0AA3}", "\u{F0AA4}", "\u{F0AA5}"];
-	const stepColors = new Set<string>();
-	for (let step = 0; step <= 8; step++) {
-		for (const percent of [step * 12.5, Math.min(100, step * 12.5 + 12.49)]) {
-			context = { tokens: percent * 2000, contextWindow: 200000, percent };
-			colored.length = 0;
-			assert(component!.render(200)[0]!.includes(icons[step]! + " "));
-			const iconColor = colored.find((entry) => entry.text === icons[step])!;
-			stepColors.add(iconColor.color.join(","));
-		}
+	const [empty, full] = ["⡀\u2800", "⣿⣿"];
+	assert.deepEqual([0, 6.25, 6.26, 12.5, 50, 93.75, 93.76, 100].map(gauge),
+		[empty, empty, "⣀\u2800", "⣀\u2800", "⣤⣤", "⣿⣷", full, full]);
+	assert.equal(timerBar(0.5, 4), "██⣿⣿");
+	// /braille pua maps braille to the font's PUA copies; full blocks stay as they are.
+	(globalThis as any).__piBraillePua = true;
+	try {
+		assert.equal(gauge(0), "\uF040\uF000");
+		assert.equal(gauge(100), "\uF0FF\uF0FF");
+		assert.equal(timerBar(0.5, 4), "██\uF0FF\uF0FF");
+	} finally {
+		delete (globalThis as any).__piBraillePua;
 	}
-	assert.equal(stepColors.size, 9, "every context slice has its own color");
-	for (const [percent, icon] of [[-10, icons[0]], [150, icons[8]], [NaN, icons[0]], [Infinity, icons[0]]] as const) {
+	for (const percent of [0, 12.5, 50, 100]) {
+		context = { tokens: percent * 2000, contextWindow: 200000, percent };
+		colored.length = 0;
+		assert(component!.render(200)[0]!.includes(gauge(percent) + " "));
+		assert.equal(colored.find((entry) => entry.text === gauge(percent))?.color.join(","), "0,0,0", "gauge is always black");
+	}
+	for (const [percent, icon] of [[-10, empty], [150, full], [NaN, empty], [Infinity, empty]] as const) {
 		context = { tokens: 0, contextWindow: 200000, percent };
 		assert(component!.render(200)[0]!.includes(icon! + " "));
 	}
 	context = { tokens: null, contextWindow: 200000, percent: null };
-	assert(component!.render(200)[0]!.includes("\u{F0766} --/200.0k"));
+	assert(component!.render(200)[0]!.includes(`${empty} --/200.0k`));
 	context = undefined;
-	assert(component!.render(200)[0]!.includes("\u{F0766} --/200.0k"));
+	assert(component!.render(200)[0]!.includes(`${empty} --/200.0k`));
 	gitChanged!(null);
-	assert(component!.render(200)[0]!.includes("no git"));
+	assert(component!.render(200)[0]!.includes("∅ no git"));
 	gitChanged!(undefined);
-	assert(component!.render(200)[0]!.includes("main ?"));
+	assert(component!.render(200)[0]!.includes("⎇ main ?"));
 	for (const width of [10, 40, 80, 200]) assert(component!.render(width)[0]!.length <= width);
 	component!.dispose();
 });

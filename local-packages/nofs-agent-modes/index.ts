@@ -12,20 +12,17 @@ const esc = (codes: string) => (s: string) => `\x1b[${codes}m${s}\x1b[0m`;
 const MODES = {
 	plan: {
 		label: "PLAN",
-		icon: "\uf0eb", // lightbulb
-		style: esc("1;38;2;20;20;20;48;2;97;175;239"), // bold, 검정 글씨 / 파랑 배경
+		style: esc("1;38;2;97;175;239"), // bold, 파랑 글씨 (배경 없음)
 		rgb: [97, 175, 239],
 	},
 	spec: {
 		label: "SPEC",
-		icon: "\uf02d", // book
-		style: esc("1;38;2;20;20;20;48;2;198;120;221"), // bold, 보라 배경
+		style: esc("1;38;2;198;120;221"), // bold, 보라 글씨
 		rgb: [198, 120, 221],
 	},
 	bash: {
 		label: "BASH",
-		icon: "\uf120", // terminal
-		style: esc("1;3;38;2;255;255;255;48;2;224;108;117"), // bold+italic, 흰 글씨 / 빨강 배경
+		style: esc("1;38;2;224;108;117"), // bold, 빨강 글씨
 		rgb: [224, 108, 117],
 	},
 } as const;
@@ -109,13 +106,13 @@ export default function (pi: ExtensionAPI) {
 		if (!ctx.hasUI) return;
 		const m = MODES[mode];
 		// local-packages/nofs-theme/input-box.ts 가 읽어서 입력창 테두리/색에 반영
-		g.__piAgentMode = { id: mode, label: m.label, icon: m.icon, rgb: m.rgb, style: m.style };
+		g.__piAgentMode = { id: mode, label: m.label, rgb: m.rgb, style: m.style };
 		if (g.__piInputBox?.active) {
 			ctx.ui.setWidget("agent-mode", undefined);
 			g.__piInputBox.requestRender?.();
 		} else {
 			// 커스텀 입력창이 없을 때만 입력창 위에 따로 표시
-			ctx.ui.setWidget("agent-mode", [m.style(` ${m.icon} ${m.label} `)]);
+			ctx.ui.setWidget("agent-mode", [m.style(m.label)]);
 		}
 	};
 

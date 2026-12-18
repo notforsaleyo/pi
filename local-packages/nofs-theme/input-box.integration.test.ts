@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { contextStep, fg } from "./colors.ts";
+import { fg, gauge } from "./colors.ts";
+
+// One braille cell per column with exactly one dot in each dot column.
+const isWave = (line: string, width: number) => [...line].length === width &&
+  [...line].every((c) => /[\u2800-\u28FF]/.test(c) && (c.charCodeAt(0) - 0x2800).toString(2).replaceAll("0", "").length === 2);
 
 const packageDir = process.env.PI_TEST_PACKAGE;
 
@@ -19,7 +23,7 @@ test("input box preserves the installed SDK's rendering and mouse behavior", { s
   const originalRender = Object.getOwnPropertyDescriptor(proto, "render")!;
   const marker = Symbol.for("pi.inputBox.userMessageRender");
   const originalMarker = Object.getOwnPropertyDescriptor(proto, marker);
-  const globals = ["__piInputBox", "__piCacheTimerAt", "__piCacheDisplayTimer", "__piWorkingTimer", "__piAgentMode", "__piWarm", "__piAutoHandoff"];
+  const globals = ["__piInputBox", "__piCacheTimerAt", "__piCacheDisplayTimer", "__piWorkingTimer", "__piAgentMode", "__piAutoHandoff"];
   const saved = globals.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
   let emit: (name: string) => Promise<void> = async () => {};
   t.after(async () => {
@@ -52,7 +56,7 @@ test("input box preserves the installed SDK's rendering and mouse behavior", { s
   emit = async (name) => {
     for (const handler of loaded.extensions[0].handlers.get(name) ?? []) await handler({}, ctx);
   };
-  (globalThis as any).__piAgentMode = { label: "BASH", icon: "", rgb: [224, 108, 117], style: (s: string) => s };
+  (globalThis as any).__piAgentMode = { label: "BASH", rgb: [224, 108, 117], style: (s: string) => s };
   await emit("session_start");
   const fits = (lines: string[], width: number) => {
     for (const line of lines) assert(tui.visibleWidth(line) <= width, `width ${width}: ${JSON.stringify(line)}`);
@@ -125,9 +129,8 @@ test("input box preserves the installed SDK's rendering and mouse behavior", { s
       sdk.initTheme(appearance, false);
       for (const [label, rgb] of [["PLAN", [97, 175, 239]], ["SPEC", [198, 120, 221]], ["BASH", [224, 108, 117]]] as const) {
         const border = `\x1b[38;2;${rgb.join(";")}m`;
-        const modeStyle = (s: string) => `\x1b[48;2;${rgb.join(";")}m${s}\x1b[0m`;
-        (globalThis as any).__piAgentMode = { label, icon: "", rgb, style: modeStyle };
-        (globalThis as any).__piWarm = { mode: "on" };
+        const modeStyle = (s: string) => `\x1b[1;38;2;${rgb.join(";")}m${s}\x1b[0m`;
+        (globalThis as any).__piAgentMode = { label, rgb, style: modeStyle };
         (globalThis as any).__piAutoHandoff = { enabled: true };
         (globalThis as any).__piCacheTimerAt = Date.now();
         ctx.model.provider = "anthropic";
@@ -138,26 +141,57 @@ test("input box preserves the installed SDK's rendering and mouse behavior", { s
         const lines = editor.render(100);
         fits(lines, 100);
         assert(lines[0].startsWith(border + "── "));
-        assert(lines[0].includes(modeStyle(`  ${label} `)));
-        assert(lines[0].includes(border + "\u{F0766}"));
+        assert(lines[0].includes(modeStyle(label)));
+        assert(tui.stripTerminalSequences(lines[0]).startsWith(`── ${label} ── `), "one space on each side of the label");
+        assert(lines[0].includes(border + "⣀\u2800"));
         assert(lines[0].includes("\x1b[1m" + border + "10%"));
-        assert(lines[0].includes(border + "\u{F0456} "));
-        assert(lines[0].includes("█"), "cache timer remains visible");
+        assert(lines[0].includes(border + "█".repeat(20)), "fresh cache timer is a full bar in the mode color");
+        assert.match(lines[0], new RegExp(`\x1b\\[1m\x1b\\[38;2;${rgb.join(";")}m[\\d:]+\x1b\\[39m\x1b\\[22m \x1b`), "timer digits are bold in the mode color");
+        (globalThis as any).__piCacheTimerAt = 0; // long expired
+        const expired = editor.render(100)[0];
+        assert(expired.includes(border + "⣿".repeat(20)), "expired timer is an empty braille bar in the mode color");
+        assert(tui.stripTerminalSequences(expired).includes("0:00 " + "⣿".repeat(20)));
         const meta = lines.at(-2)!;
         assert(meta.includes("\x1b[1mtest\x1b[22m"));
         assert(meta.includes("\x1b[2manthropic\x1b[22m"));
-        assert(meta.includes("\x1b[1m\x1b[38;2;190;140;0m"), "effort keeps bold yellow");
+        assert(meta.includes("\x1b[1m\x1b[38;2;190;140;0mhigh"), "effort name keeps bold yellow");
+        assert(meta.includes("\x1b[38;2;190;140;0m◆◆ \x1b[39m\x1b[1m"), "effort marks are not bold");
         for (const line of lines.slice(1, -1)) {
           assert(!/\x1b\[48[;:]/.test(line), "no input background tint");
           assert(!line.includes("\x1b[38;2;128;128;128;49m"), "no gray override");
         }
-        assert(lines.at(-1)!.startsWith(border + "── \u{F1218} "));
+        assert(lines[0].endsWith(border + " \x1b[1mauto-handoff\x1b[22m ──\x1b[39m"), "auto-handoff sits bold at the top right");
+        assert(isWave(tui.stripTerminalSequences(lines.at(-1)!), 100), "bottom border is the braille wave");
+        assert(lines.at(-1)!.startsWith(border), "wave uses the mode color");
         assert(!tui.stripTerminalSequences(lines.join("")).includes("━"));
       }
     }
     sdk.initTheme("dark", false);
     ctx.model.provider = "openai-codex";
     loaded.runtime.getThinkingLevel = () => "high";
+  });
+
+  await t.test("bottom wave flows on the real animation timer", async () => {
+    const before = tui.stripTerminalSequences(editor.render(80).at(-1));
+    await new Promise((done) => setTimeout(done, 350));
+    const after = tui.stripTerminalSequences(editor.render(80).at(-1));
+    assert.notEqual(after, before, "wave moved after a few 100 ms ticks");
+    assert(isWave(after, 80));
+  });
+
+  await t.test("typing sends a pulse in from the left edge of the idle wave", async () => {
+    const edge = (line: string) => [...line].some((c) => (c.charCodeAt(0) - 0x2800) & 0xC9);
+    const bottom = () => tui.stripTerminalSequences(editor.render(80).at(-1));
+    assert(!edge(bottom()), "idle wave stays in the middle rows");
+    editor.focused = true;
+    editor.handleInput("x");
+    let reacted = false;
+    for (let i = 0; i < 15 && !reacted; i++) {
+      await new Promise((done) => setTimeout(done, 100));
+      reacted = edge(bottom());
+    }
+    assert(reacted, "the pulse lifts the wave into the outer rows");
+    editor.setText("");
   });
 
   await t.test("typing and waiting leave the prompt body and padding undecorated", (t) => {
@@ -180,10 +214,10 @@ test("input box preserves the installed SDK's rendering and mouse behavior", { s
     }
   });
 
-  await t.test("top context icon matches the footer stages and keeps the percent", () => {
+  await t.test("top context gauge matches the footer gauge and keeps the percent", () => {
     for (const percent of [0, 12.49, 12.5, 25, 37.5, 50, 62.5, 75, 87.5, 100, null]) {
       contextPercent = percent;
-      const [icon] = contextStep(percent ?? 0);
+      const icon = gauge(percent ?? 0);
       const rgb = (globalThis as any).__piAgentMode.rgb;
       const top = editor.render(100)[0];
       assert(top.includes(fg(rgb, icon) + " "));
