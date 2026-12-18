@@ -1,11 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addPulse, createWave, formatRemaining, gauge, stepWave, thinkingLabel, timerBar, type Wave, waveLine } from "./colors.ts";
+import { addPulse, createWave, formatRemaining, gauge, snapWave, stepWave, thinkingLabel, timerBar, type Wave, waveLine } from "./colors.ts";
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 // Cells with dots in the top row (0x01, 0x08) or the bottom row (0x40, 0x80) of a braille cell.
 const outer = (line: string) => [...line].flatMap((c, i) => ((c.charCodeAt(0) - 0x2800) & 0xC9 ? [i] : []));
-const at = (clock: number, energy = 1): Wave => ({ clock, time: 0, energy, pulses: [] });
+const at = (clock: number, energy = 1): Wave => ({ clock, time: 0, energy, pulses: [], snap: -Infinity });
+
+test("work start pulls the line taut from both edges, holds it, then the waves spread back in from the left", () => {
+	const flat = "⠤".repeat(40);
+	const wave = { ...at(3), time: 10 };
+	addPulse(wave);
+	snapWave(wave);
+	assert.equal(wave.pulses.length, 0, "typing pulses are cleared");
+	const view = (since: number) => waveLine(40, { ...wave, time: wave.snap + since });
+	assert.notEqual(view(0), flat, "the wave is intact at the start");
+	const pulled = view(0.1);
+	assert(pulled.slice(0, 10) === flat.slice(0, 10) && pulled.slice(-10) === flat.slice(-10), "both edges are already straight");
+	assert.notEqual(pulled.slice(15, 25), flat.slice(15, 25), "the slack is left in the middle");
+	assert.equal(view(0.2), flat, "taut");
+	assert.equal(view(0.39), flat);
+	const back = view(0.6);
+	assert(back.slice(0, 10) !== flat.slice(0, 10) && back.slice(20) === flat.slice(20), "spreads in from the left");
+	assert.equal(view(1), waveLine(40, { ...wave, snap: -Infinity }), "fully back after 1 s");
+});
 const withPua = (run: () => void) => {
 	(globalThis as any).__piBraillePua = true;
 	try { run(); } finally { delete (globalThis as any).__piBraillePua; }

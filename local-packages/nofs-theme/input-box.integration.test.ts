@@ -161,6 +161,16 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		assert(reacted, "the pulse lifts the wave into the outer rows");
 		editor.setText("");
 
+		// Work start: the line snaps flat (pulses included), then busy waves come back.
+		const within = async (ms: number, ok: () => boolean) => {
+			for (const end = Date.now() + ms; Date.now() < end; await sleep(25)) if (ok()) return true;
+			return false;
+		};
+		await emit("agent_start");
+		assert(await within(800, () => bottom() === "⠤".repeat(80)), "the wave snaps flat");
+		assert(await within(2500, () => edge(bottom())), "busy waves come back");
+		await emit("agent_settled");
+
 		const run = (name: string, args: string) => ext.commands.get(name).handler(args, ctx);
 		await run("animation", "off");
 		assert.equal(bottom(40), "─".repeat(40));

@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	addPulse, bold, createWave, dim, fg, formatRemaining, FRAME_MS, gauge, type RGB,
-	setAnimationEnabled, stepWave, thinkingLabel, timerBar, waveLine,
+	setAnimationEnabled, snapWave, stepWave, thinkingLabel, timerBar, waveLine,
 } from "./colors.ts";
 import { createSubscriptionUsage } from "./subscription-usage.ts";
 
@@ -88,7 +88,11 @@ export default function (pi: ExtensionAPI) {
 		g.__piWorkingTimer = setInterval(update, 180);
 	}
 
-	pi.on("agent_start", (_event, ctx) => setBusy(true, ctx));
+	let wave = createWave();
+	pi.on("agent_start", (_event, ctx) => {
+		if (animation) snapWave(wave); // the wave snaps flat, then restarts from the left
+		setBusy(true, ctx);
+	});
 	pi.on("agent_settled", () => setBusy(false));
 	pi.events.on("usage:changed:v1", (event: any) => {
 		const sm = usageContext?.sessionManager;
@@ -166,7 +170,7 @@ export default function (pi: ExtensionAPI) {
 
 		// One display loop drives the animation, the countdown and the usage refresh. The wave only advances here,
 		// by real elapsed time, so extra renders (typing etc.) never speed it up.
-		const wave = createWave();
+		wave = createWave();
 		let waveCols = Infinity; // last drawn width in dot columns; pulses past the right edge are dropped
 		let lastUsageRender = 0;
 		restartDisplayTimer = () => {

@@ -77,14 +77,18 @@ export function thinkingLabel(level: string): string {
 // chop = 0.55 sin(2π(x/26 - clock/2)) + 0.45 sin(2π(x/17 + clock/1.4)), expanded so the x-side sin/cos is computed once per width.
 // Typing pulse: a wave packet (gaussian width 10 x cosine length 16) running right from the left edge at 50 dot columns/s,
 // fading over 5 s. Its shape is tabulated at 1/100 column steps and only added within ±30 columns of the center (beyond: < 0.0002).
+// Work start (snapWave): pulses are cleared and the line is pulled taut from both edges in 0.15 s (the slack squeezes
+// into the middle), stays taut until 0.4 s, then the waves spread back in from the left edge, crossing the line by 1 s.
 const TAU = 2 * Math.PI;
 const SHAPE = Float64Array.from({ length: 6001 }, (_, i) => Math.exp(-(((i - 3000) / 1000) ** 2)) * Math.cos((TAU * (i - 3000)) / 1600));
 const DOT = [0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80]; // left column top→bottom, right column top→bottom
 let grid = { n: -1, y: new Float64Array(0), basis: [] as Float64Array[] }; // rebuilt only when the width changes
 
-export const createWave = () => ({ clock: 0, time: 0, energy: 0, pulses: [] as number[] });
+export const createWave = () => ({ clock: 0, time: 0, energy: 0, pulses: [] as number[], snap: -Infinity });
 export type Wave = ReturnType<typeof createWave>;
 export const addPulse = (w: Wave) => void w.pulses.push(w.time);
+export const snapWave = (w: Wave) => { w.snap = w.time; w.pulses = []; };
+const smooth = (z: number) => (z <= 0 ? 0 : z >= 1 ? 1 : z * z * (3 - 2 * z));
 
 // dt = seconds since the last step, cols = screen width in dot columns. A pulse has faded when 1.3e^(-age/5) < 0.1 (12.8 s).
 export function stepWave(w: Wave, busy: boolean, dt: number, cols = Infinity): void {
@@ -104,6 +108,16 @@ export function waveLine(cells: number, w: Wave): string {
 	for (const born of w.pulses) {
 		const age = w.time - born, center = 50 * age - 10, a = 1.3 * Math.exp(-age / 5);
 		for (let x = Math.max(0, Math.ceil(center - 30.5)); x < Math.min(n, center + 29.5); x++) y[x] += a * SHAPE[Math.round((x + 0.5 - center) * 100) + 3000]!;
+	}
+	const since = w.time - w.snap;
+	if (since < 1) {
+		// Pull: straight from each edge inward (accelerating) with the slack amplified in the middle. Restart: a front
+		// from the left with 40 columns of soft edge behind it.
+		const pull = (since / 0.15) ** 2, front = ((since - 0.4) / 0.6) * (n + 40);
+		for (let x = 0; x < n; x++) {
+			const edge = Math.min(x, n - 1 - x);
+			y[x] *= since < 0.15 ? smooth((edge - pull * (n / 2 + 20)) / 20) * (1 + 3 * pull) : since < 0.4 ? 0 : smooth((front - x) / 40);
+		}
 	}
 	const row = (v: number) => Math.round(1.5 - 1.5 * Math.max(-1, Math.min(1, v)));
 	let out = "";
