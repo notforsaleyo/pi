@@ -1,7 +1,8 @@
-import { CustomEditor, type ExtensionAPI, type ExtensionContext, UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, type ExtensionAPI, type ExtensionContext, getAgentDir, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	addPulse, bold, createWave, dim, fg, formatRemaining, FRAME_MS, gauge, type RGB,
 	setAnimationEnabled, stepWave, thinkingLabel, timerBar, waveLine,
@@ -27,6 +28,12 @@ function loadTimerConfig() {
 	try { c = JSON.parse(readFileSync(new URL("./config.json", import.meta.url), "utf8")); } catch {}
 	const seconds = Number(c?.cacheTimerSeconds), width = Number(c?.cacheTimerWidth);
 	return { seconds: seconds > 0 ? seconds : 300, width: width >= 2 ? Math.floor(width) : 20 };
+}
+
+// /braille choice, kept across pi runs in <agent dir>/nofs-theme-state.json (not tracked by git). Default: PUA.
+const stateFile = () => join(getAgentDir(), "nofs-theme-state.json");
+function readBraillePua(): boolean {
+	try { return JSON.parse(readFileSync(stateFile(), "utf8")).braille !== "std"; } catch { return true; }
 }
 
 // One box row: content truncated to `inner` cells plus right padding to inner + 1.
@@ -132,11 +139,14 @@ export default function (pi: ExtensionAPI) {
 		requestRender();
 		return `애니메이션(무지개, 물결) ${animation ? "켜짐" : "꺼짐"} (현재 세션)`;
 	});
-	// Switches between standard braille and the font's PUA copies without /reload; kept until pi exits.
-	toggleCommand("braille", "Switch braille glyphs: /braille [pua|std] (pua = font copies at U+F000; kept until pi exits)", ["pua", "std"], (value) => {
+	// Switches between standard braille and the font's PUA copies without /reload; saved for the next pi run.
+	g.__piBraillePua = readBraillePua();
+	toggleCommand("braille", "Switch braille glyphs: /braille [pua|std] (pua = font copies at U+F000; saved across pi runs)", ["pua", "std"], (value) => {
 		g.__piBraillePua = value ?? !g.__piBraillePua;
+		let saved = "";
+		try { writeFileSync(stateFile(), JSON.stringify({ braille: g.__piBraillePua ? "pua" : "std" }) + "\n"); } catch { saved = " (저장 실패: 현재 실행 동안만)"; }
 		requestRender();
-		return `braille 글리프: ${g.__piBraillePua ? "PUA (U+F000~F0FF)" : "표준 (U+2800~28FF)"}`;
+		return `braille 글리프: ${g.__piBraillePua ? "PUA (U+F000~F0FF)" : "표준 (U+2800~28FF)"}${saved}`;
 	});
 
 	pi.on("session_start", (_event, ctx: ExtensionContext) => {

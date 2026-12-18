@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -21,8 +23,15 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 	const keybindings = new KeybindingsManager({});
 	tui.setKeybindings(keybindings);
 	const originalRender = sdk.UserMessageComponent.prototype.render;
-	const loaded = await loadExtensions([fileURLToPath(new URL("./input-box.ts", import.meta.url))], fileURLToPath(new URL(".", import.meta.url)));
+	// The /braille choice is saved in the agent dir; point it at a temporary one.
+	const agentDir = mkdtempSync(join(tmpdir(), "nofs-theme-"));
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+	const loadInputBox = () => loadExtensions([fileURLToPath(new URL("./input-box.ts", import.meta.url))], fileURLToPath(new URL(".", import.meta.url)));
+	const loaded = await loadInputBox();
 	assert.deepEqual(loaded.errors, []);
+	assert.equal((globalThis as any).__piBraillePua, true, "PUA braille by default");
+	(globalThis as any).__piBraillePua = false; // the checks below read standard braille
 	const ext = loaded.extensions[0];
 	let level = "high";
 	loaded.runtime.getThinkingLevel = () => level;
@@ -163,6 +172,10 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		assert(isWave(bottom(40), 40));
 		await run("braille", "bad");
 		assert.equal(g.__piBraillePua, false);
+		assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "nofs-theme-state.json"), "utf8")), { braille: "std" });
+		g.__piBraillePua = true;
+		await loadInputBox();
+		assert.equal(g.__piBraillePua, false, "the saved choice survives a restart");
 		assert.deepEqual(notes, [
 			"애니메이션(무지개, 물결) 꺼짐 (현재 세션)", "애니메이션(무지개, 물결) 켜짐 (현재 세션)",
 			"braille 글리프: PUA (U+F000~F0FF)", "braille 글리프: 표준 (U+2800~28FF)", "사용법: /braille [pua|std]",
