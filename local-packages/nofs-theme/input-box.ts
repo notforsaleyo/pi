@@ -1,11 +1,11 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, getAgentDir, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type TuiMouseEvent, type TuiMouseEventResult, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	addPulse, bold, COMPACT_WIDTH, createWave, dim, fg, formatRemaining, FRAME_MS, gauge, type RGB,
-	setAnimationEnabled, snapWave, stepWave, thinkingLabel, timerBar, waveLine,
+	setAnimationEnabled, snapWave, spinnerFrames, stepWave, thinkingLabel, timerBar, waveLine,
 } from "./colors.ts";
 import { createSubscriptionUsage } from "./subscription-usage.ts";
 
@@ -21,6 +21,7 @@ const LINE = "─";
 const MSG_BG = "\x1b[48;2;238;238;238m";
 const ORIG = Symbol.for("pi.inputBox.userMessageRender");
 type Mode = { label: string; rgb: RGB; style: (s: string) => string };
+type EditorStatus = Parameters<CustomEditor["setWorkingStatusIndicator"]>[0];
 
 // Cache timer settings from config.json; missing or broken values fall back to the defaults.
 function loadTimerConfig() {
@@ -59,6 +60,29 @@ function installUserMessageBox(): void {
 	};
 }
 
+// Pi owns the loader and its timer. Only the current status needs a widget above the editor.
+function setStatusWidget(pi: ExtensionAPI, ctx: ExtensionContext, status: EditorStatus) {
+	if (!status) return ctx.ui.setWidget("nofs-status", undefined);
+	const spinnerColor = status.kind === "retry" ? "warning" : status.kind === "branchSummary" ? "muted" : undefined;
+	let applied: string[] | undefined;
+	ctx.ui.setWidget("nofs-status", (_tui, theme) => ({
+		invalidate() { applied = undefined; },
+		render(width) {
+			const frames = spinnerFrames(width);
+			if (frames !== applied) { // setIndicator restarts the animation
+				applied = frames;
+				const colored = spinnerColor ? frames.map((s) => theme.fg(spinnerColor, s)) : frames;
+				status.setIndicator({ frames: colored, intervalMs: 100 });
+			}
+			// Move Pi's leading gap below the message; the widget container already adds one above.
+			const rows = status.render(width).slice(1);
+			if (spinnerColor) return rows.concat("");
+			const level = pi.getThinkingLevel();
+			return rows.map((row) => truncateToWidth(thinkingLabel(level, stripTerminalSequences(row).trimEnd()), width, "")).concat("");
+		},
+	}));
+}
+
 export default function (pi: ExtensionAPI) {
 	const g = globalThis as any;
 	const requestRender = () => g.__piInputBox?.requestRender?.();
@@ -71,30 +95,14 @@ export default function (pi: ExtensionAPI) {
 	let subscription = createSubscriptionUsage();
 	let usageContext: ExtensionContext | undefined;
 	let restartDisplayTimer: (() => void) | undefined;
-	let workingFrame = "";
 	const showCacheTimer = () => !!provider && provider !== "openai" && !provider.startsWith("openai-");
 
-	// Busy: random working frames every 180 ms (never the same twice in a row). Idle: no timer.
-	function setBusy(busy: boolean, ctx?: ExtensionContext): void {
-		agentBusy = busy;
-		clearInterval(g.__piWorkingTimer);
-		g.__piWorkingTimer = undefined;
-		if (!busy || narrow || !ctx?.hasUI) return;
-		const update = () => {
-			const choices = [..."▤▥▦▧▨▩"].filter((frame) => frame !== workingFrame);
-			workingFrame = choices[Math.floor(Math.random() * choices.length)]!;
-			ctx.ui.setWorkingIndicator({ frames: [ctx.ui.theme.fg("muted", `${workingFrame} `)] });
-		};
-		update();
-		g.__piWorkingTimer = setInterval(update, 180);
-	}
-
 	let wave = createWave();
-	pi.on("agent_start", (_event, ctx) => {
+	pi.on("agent_start", () => {
 		if (animating()) snapWave(wave); // the wave snaps flat, then restarts from the left
-		setBusy(true, ctx);
+		agentBusy = true;
 	});
-	pi.on("agent_settled", () => setBusy(false));
+	pi.on("agent_settled", () => { agentBusy = false; });
 	pi.events.on("usage:changed:v1", (event: any) => {
 		const sm = usageContext?.sessionManager;
 		if (sm && event?.session === sm && event.sessionId === sm.getSessionId() &&
@@ -119,7 +127,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		subscription.clear();
 		usageContext = undefined;
-		setBusy(false);
+		agentBusy = false;
 		restartDisplayTimer = undefined;
 		g.__piInputBox = undefined;
 		clearInterval(g.__piCacheDisplayTimer);
@@ -143,14 +151,14 @@ export default function (pi: ExtensionAPI) {
 		requestRender();
 		return `애니메이션(무지개, 물결) ${animation ? "켜짐" : "꺼짐"} (현재 세션)`;
 	});
-	// Switch the wave and context gauge together; saved for the next pi run.
+	// Switch all custom glyphs together; saved for the next pi run.
 	g.__piPua = readPua();
-	toggleCommand("pua", "Toggle PUA glyphs for the wave and context meter: /pua [on|off] (saved across pi runs)", (value) => {
+	toggleCommand("pua", "Toggle PUA glyphs for the wave, spinner and context meter: /pua [on|off] (saved across pi runs)", (value) => {
 		g.__piPua = value ?? !g.__piPua;
 		let saved = "";
 		try { writeFileSync(stateFile(), JSON.stringify({ pua: g.__piPua }) + "\n"); } catch { saved = " (저장 실패: 현재 실행 동안만)"; }
 		requestRender();
-		return `PUA 글리프 ${g.__piPua ? "켜짐 (물결, 컨텍스트 미터)" : "꺼짐 (표준 점자)"}${saved}`;
+		return `PUA 글리프 ${g.__piPua ? "켜짐 (물결, 스피너, 컨텍스트 미터)" : "꺼짐 (표준 점자)"}${saved}`;
 	});
 
 	pi.on("session_start", (_event, ctx: ExtensionContext) => {
@@ -193,8 +201,7 @@ export default function (pi: ExtensionAPI) {
 		};
 		restartDisplayTimer();
 		ctx.ui.setWidget("agent-mode", undefined); // the mode label lives in the border
-		ctx.ui.setWorkingIndicator({ frames: [ctx.ui.theme.fg("muted", "▤ ")] });
-		setBusy(!ctx.isIdle(), ctx);
+		agentBusy = !ctx.isIdle();
 
 		// ── MODE ── <gauge> N% ── m:ss <bar> ──── auto-handoff ──
 		// The middle fill keeps at least 2 cells: the cache timer goes first, then auto-handoff.
@@ -222,6 +229,10 @@ export default function (pi: ExtensionAPI) {
 			let geometry: { width: number; height: number; bodyRows: number; menuRows: number } | undefined;
 
 			class InputBox extends CustomEditor {
+				override setWorkingStatusIndicator(status: EditorStatus) {
+					setStatusWidget(pi, ctx, status);
+				}
+
 				handleInput(data: string): void {
 					// Cycle with the public setter instead of the base handler, which prints a status message.
 					const cycle = keybindings.matches(data, "app.thinking.cycle") && ctx.model?.reasoning;
@@ -255,7 +266,6 @@ export default function (pi: ExtensionAPI) {
 					if (narrow !== nextNarrow) {
 						narrow = nextNarrow;
 						if (animation) restartDisplayTimer?.();
-						if (agentBusy) setBusy(true, ctx);
 					}
 					if (width < 12) {
 						geometry = undefined;
@@ -283,7 +293,7 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 
-			return new InputBox(tui, theme, keybindings, { paddingX: 0 });
+			return new InputBox(tui, theme, keybindings, { paddingX: 0, embedWorkingStatus: true });
 		});
 	});
 }

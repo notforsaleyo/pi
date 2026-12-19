@@ -42,7 +42,7 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 	const mode = { label: "BASH", rgb, style: (s: string) => `\x1b[1;38;2;224;108;117m${s}\x1b[0m` };
 	g.__piAgentMode = mode;
 	const terminal = { terminal: { rows: 40, columns: 80 }, requestRender() {} };
-	let editor: any;
+	let editor: any, statusWidget: any;
 	let contextPercent: number | null = 10;
 	const notes: string[] = [];
 	const ctx: any = {
@@ -50,10 +50,14 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		model: { provider: "openai-codex", id: "test" },
 		getContextUsage: () => ({ percent: contextPercent }),
 		ui: {
-			setWidget() {}, setWorkingIndicator() {}, notify: (text: string) => notes.push(text), theme: { fg: (_: string, s: string) => s },
+			setWidget(key: string, factory?: Function) {
+				if (key === "nofs-status") statusWidget = factory?.(terminal, theme.theme);
+			},
+			notify: (text: string) => notes.push(text), theme: { fg: (_: string, s: string) => s },
 			setEditorComponent(factory: Function) { editor = factory(terminal, theme.getEditorTheme(), keybindings); },
 		},
 	};
+	const run = (name: string, args: string) => ext.commands.get(name).handler(args, ctx);
 	const emit = async (name: string, event = {}) => {
 		for (const handler of ext.handlers.get(name) ?? []) await handler(event, ctx);
 	};
@@ -171,15 +175,12 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		assert(await within(2500, () => edge(bottom())), "busy waves come back");
 		level = "max";
 		const narrowMeta = editor.render(55).at(-2);
-		assert.equal(g.__piWorkingTimer, undefined, "narrow mode stops the working indicator");
 		await sleep(150);
 		assert.equal(editor.render(55).at(-2), narrowMeta, "MAX colors are static");
 		assert(isWave(bottom(56), 56));
-		assert(g.__piWorkingTimer, "the working indicator resumes while busy");
 		level = "high";
 		await emit("agent_settled");
 
-		const run = (name: string, args: string) => ext.commands.get(name).handler(args, ctx);
 		await run("animation", "off");
 		assert.equal(bottom(40), "─".repeat(40));
 		assert.equal(bottom(56), "─".repeat(56), "widening preserves /animation off");
@@ -207,8 +208,41 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		assert.equal(g.__piPua, false, "the saved choice survives a restart");
 		assert.deepEqual(notes, [
 			"애니메이션(무지개, 물결) 꺼짐 (현재 세션)", "애니메이션(무지개, 물결) 켜짐 (현재 세션)",
-			"PUA 글리프 켜짐 (물결, 컨텍스트 미터)", "PUA 글리프 꺼짐 (표준 점자)", "PUA 글리프 꺼짐 (표준 점자)", "사용법: /pua [on|off]",
+			"PUA 글리프 켜짐 (물결, 스피너, 컨텍스트 미터)", "PUA 글리프 꺼짐 (표준 점자)", "PUA 글리프 꺼짐 (표준 점자)", "사용법: /pua [on|off]",
 		]);
+	});
+
+	await t.test("Pi's four statuses share a spinner, not the input border", async (t) => {
+		const indicators = await load("dist/modes/interactive/components/status-indicator.js");
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const line = (width = 80) => plain(statusWidget.render(width)[0]).trim();
+		const show = (status: any, label: string) => {
+			t.after(() => status.dispose());
+			editor.setWorkingStatusIndicator(status);
+			assert(line().startsWith("⠉⠉ " + label));
+			assert(!plain(editor.render(80).join("")).toUpperCase().includes(label.toUpperCase()));
+			fits(statusWidget.render(12), 12);
+		};
+		assert.equal(editor.embedWorkingStatus, true);
+		assert.equal(statusWidget, undefined);
+		level = "max";
+		show(new indicators.WorkingStatusIndicator(terminal, "Working", undefined, mode.style), "WORKING");
+		show(new indicators.CompactionStatusIndicator(terminal, "manual", mode.style), "COMPACTING CONTEXT...");
+		level = "xhigh";
+		assert.equal(statusWidget.render(80)[0], fg([220, 0, 0], " " + line()));
+		level = "high";
+		show(new indicators.BranchSummaryStatusIndicator(terminal), "Summarizing branch...");
+		show(new indicators.RetryStatusIndicator(terminal, 1, 3, 5000), "Retrying (1/3) in 5s...");
+		await run("pua", "on");
+		assert.match(line(56), /^[\uF000-\uF0FF]{2} Retrying/);
+		assert.match(line(55), /^⡁⢈ Retrying/);
+		assert.match(line(56), /^[\uF000-\uF0FF]{2} Retrying/);
+		await run("pua", "off");
+		assert.match(line(), /^⠉⠉ Retrying/);
+		t.mock.timers.tick(1000);
+		assert.match(line(), /^⠏\u2800 Retrying \(1\/3\) in 4s/);
+		editor.setWorkingStatusIndicator(undefined);
+		assert.equal(statusWidget, undefined);
 	});
 
 	await t.test("subscription usage is appended to the meta row only when it fits", async () => {

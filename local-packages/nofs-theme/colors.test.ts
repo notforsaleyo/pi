@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addPulse, createWave, formatRemaining, gauge, snapWave, stepWave, thinkingLabel, timerBar, type Wave, waveLine } from "./colors.ts";
+import { addPulse, createWave, formatRemaining, gauge, snapWave, spinnerFrames, stepWave, thinkingLabel, timerBar, type Wave, waveLine } from "./colors.ts";
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 // Cells with dots in the top row (0x01, 0x08) or the bottom row (0x40, 0x80) of a braille cell.
@@ -40,6 +40,20 @@ test("standard gauge steps one dot per 6.25% and clamps; timer bar and remaining
 	assert.deepEqual([0, 59_999, 300_000, 3_600_000, 3_661_000].map(formatRemaining), ["0:00", "0:59", "5:00", "1:00:00", "1:01:01"]);
 });
 
+test("four dots travel clockwise around the square in standard and PUA braille", () => {
+	// Bits of the left and right braille cells, starting at the top left.
+	const path = [0, 3, 8, 11, 12, 13, 15, 14, 7, 6, 2, 1];
+	const expected = (base: number) => path.map((_, i) => {
+		const bits = path.concat(path).slice(i, i + 4).reduce((mask, bit) => mask | (1 << bit), 0);
+		return String.fromCharCode(base + (bits & 255), base + (bits >> 8));
+	});
+	assert.deepEqual(spinnerFrames(56), expected(0x2800));
+	withPua(() => {
+		assert.deepEqual(spinnerFrames(56), expected(0xf000));
+		assert.deepEqual(spinnerFrames(55), ["⡁⢈"]);
+	});
+});
+
 test("PUA meter maps each of the 65 pixel counts to one consecutive glyph", () => {
 	withPua(() => {
 		for (let pixels = 0; pixels <= 64; pixels++) {
@@ -49,6 +63,18 @@ test("PUA meter maps each of the 65 pixel counts to one consecutive glyph", () =
 		assert.equal(gauge(99.9, 56), "\uF13F");
 		assert.equal(gauge(50, 55), "⣤⣤");
 	});
+});
+
+test("status text shares the level color without marks; max uses bold rainbow capitals", () => {
+	for (const level of ["low", "medium", "high", "xhigh"]) {
+		const color = thinkingLabel(level).match(/^\x1b\[38;2;[\d;]+m/)![0];
+		assert.equal(thinkingLabel(level, "Working"), color + "Working\x1b[39m");
+	}
+	assert.equal(thinkingLabel("off", "Working"), "\x1b[2mWorking\x1b[22m");
+	const max = thinkingLabel("max", "Working");
+	assert.equal(plain(max), "WORKING");
+	assert(max.startsWith("\x1b[1m") && max.endsWith("\x1b[22m"));
+	assert.equal(max.match(/\x1b\[38;2;/g)?.length, 7);
 });
 
 test("effort marks are never bold; max reads MAX", () => {

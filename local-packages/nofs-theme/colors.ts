@@ -18,9 +18,17 @@ export const COMPACT_WIDTH = 56;
 
 const usePua = (width: number) => width >= COMPACT_WIDTH && (globalThis as any).__piPua;
 
-// The wave uses the font's copies of braille at U+F000-F0FF.
-const braille = (s: string, width: number) =>
-	usePua(width) ? s.replace(/[\u2800-\u28FF]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xC800)) : s;
+// The wave and spinner share the font's copies of braille at U+F000-F0FF.
+const toPua = (s: string) => s.replace(/[\u2800-\u28FF]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xC800));
+
+// Four consecutive dots travel clockwise around the 4x4 perimeter. Keep frame arrays stable across renders.
+const SPINNER = [
+	"⠉⠉", "⠈⠙", "\u2800⠹", "\u2800⢸", "\u2800⣰", "⢀⣠",
+	"⣀⣀", "⣄⡀", "⣆\u2800", "⡇\u2800", "⠏\u2800", "⠋⠁",
+];
+const PUA_SPINNER = SPINNER.map(toPua);
+const STILL_SPINNER = ["⡁⢈"]; // four corners
+export const spinnerFrames = (width: number) => width < COMPACT_WIDTH ? STILL_SPINNER : usePua(width) ? PUA_SPINNER : SPINNER;
 
 // Standard context gauge: two braille cells (16 dots), filled from the bottom-left dot rightward, then row by row upward.
 // One dot per 6.25%; 0% still shows one dot.
@@ -72,9 +80,11 @@ const THINKING: Record<string, { marks: number; color?: RGB; bold?: boolean }> =
 	max: { marks: 4 },
 };
 
-export function thinkingLabel(level: string): string {
+// Status messages share the palette, but only the level name gets diamond marks.
+export function thinkingLabel(level: string, status?: string): string {
 	const t = THINKING[level];
-	if (!t) return dim(level);
+	if (!t) return dim(status ?? level);
+	if (status !== undefined) return t.color ? fg(t.color, status) : rainbowLabel(status.toUpperCase());
 	const marks = t.marks ? `${"◆".repeat(t.marks)} ` : "";
 	if (!t.color) return rainbowLabel(`${marks}MAX`, marks.length);
 	const name = fg(t.color, level);
@@ -132,7 +142,7 @@ export function waveLine(cells: number, w: Wave): string {
 	const row = (v: number) => Math.round(1.5 - 1.5 * Math.max(-1, Math.min(1, v)));
 	let out = "";
 	for (let i = 0; i < cells; i++) out += String.fromCharCode(0x2800 | DOT[row(y[2 * i]!)]! | DOT[4 + row(y[2 * i + 1]!)]!);
-	return braille(out, cells);
+	return usePua(cells) ? toPua(out) : out;
 }
 
 // ── Cache timer ── bar of filled █ / empty ░ (told apart by shape; the caller paints it in one color)
