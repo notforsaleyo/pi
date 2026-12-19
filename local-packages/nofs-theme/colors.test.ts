@@ -31,10 +31,10 @@ const withPua = (run: () => void) => {
 
 test("gauge steps one dot per 6.25%, clamps, and maps to PUA; timer bar and remaining time", () => {
 	const [empty, full] = ["⡀\u2800", "⣿⣿"];
-	assert.deepEqual([0, 6.25, 6.26, 12.5, 50, 93.75, 93.76, 100, -10, 150, NaN, Infinity].map(gauge),
+	assert.deepEqual([0, 6.25, 6.26, 12.5, 50, 93.75, 93.76, 100, -10, 150, NaN, Infinity].map((p) => gauge(p, 80)),
 		[empty, empty, "⣀\u2800", "⣀\u2800", "⣤⣤", "⣿⣷", full, full, empty, full, empty, empty]);
 	withPua(() => {
-		assert.deepEqual([gauge(0), gauge(100)], ["\uF040\uF000", "\uF0FF\uF0FF"]);
+		assert.deepEqual([gauge(0, 56), gauge(100, 56)], ["\uF040\uF000", "\uF0FF\uF0FF"]);
 		assert.equal(timerBar(0.5, 4), "██░░", "the timer has no braille to map");
 	});
 	assert.deepEqual([timerBar(0, 4), timerBar(0.01, 4), timerBar(2, 4)], ["░░░░", "█░░░", "████"]);
@@ -58,7 +58,7 @@ test("the wave draws one dot per dot column and changes shape; idle stays in the
 	}
 	const shifted = (clock: number) => waveLine(40, at(clock + 0.2)).slice(1) === waveLine(40, at(clock)).slice(0, 39);
 	assert(!Array.from({ length: 20 }, (_, i) => shifted(i * 0.1)).every(Boolean), "not a plain sideways scroll");
-	withPua(() => assert.match(waveLine(40, at(0.3)), /^[\uF000-\uF0FF]{40}$/));
+	withPua(() => assert.match(waveLine(56, at(0.3)), /^[\uF000-\uF0FF]{56}$/));
 	for (let clock = 0; clock < 12; clock += 0.06) assert.equal(outer(waveLine(80, at(clock, 0))).length, 0);
 	assert(Array.from({ length: 40 }, (_, i) => outer(waveLine(80, at(i * 0.1))).length).some(Boolean), "busy reaches the outer rows");
 });

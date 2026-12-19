@@ -14,9 +14,11 @@ export const fg = (rgb: RGB, s: string) => `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[
 export const bold = (s: string) => `\x1b[1m${s}\x1b[22m`;
 export const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
 
+export const COMPACT_WIDTH = 56;
+
 // /braille pua: draw braille (U+2800-28FF) with the font's PUA copies (U+F000-F0FF) instead.
-export const braille = (s: string) =>
-	(globalThis as any).__piBraillePua ? s.replace(/[\u2800-\u28FF]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xC800)) : s;
+const braille = (s: string, width: number) =>
+	width >= COMPACT_WIDTH && (globalThis as any).__piBraillePua ? s.replace(/[\u2800-\u28FF]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xC800)) : s;
 
 // Context gauge: two braille cells (16 dots), filled from the bottom-left dot rightward, then row by row upward.
 // One dot per 6.25%; 0% still shows one dot.
@@ -27,9 +29,9 @@ const GAUGE = [
 	"⣷⣶", "⣿⣶", "⣿⣷", "⣿⣿",
 ];
 
-export function gauge(percent: number): string {
+export function gauge(percent: number, width: number): string {
 	const p = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
-	return braille(GAUGE[Math.max(0, Math.ceil(p / 6.25) - 1)]!);
+	return braille(GAUGE[Math.max(0, Math.ceil(p / 6.25) - 1)]!, width);
 }
 
 // ── Rainbow text (max effort) ──
@@ -122,7 +124,7 @@ export function waveLine(cells: number, w: Wave): string {
 	const row = (v: number) => Math.round(1.5 - 1.5 * Math.max(-1, Math.min(1, v)));
 	let out = "";
 	for (let i = 0; i < cells; i++) out += String.fromCharCode(0x2800 | DOT[row(y[2 * i]!)]! | DOT[4 + row(y[2 * i + 1]!)]!);
-	return braille(out);
+	return braille(out, cells);
 }
 
 // ── Cache timer ── bar of filled █ / empty ░ (told apart by shape; the caller paints it in one color)

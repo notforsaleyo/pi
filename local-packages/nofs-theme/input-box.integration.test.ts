@@ -113,7 +113,7 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		editor.setText("한글 input");
 		const lines: string[] = editor.render(100);
 		fits(lines, 100);
-		const head = fg(rgb, "── ") + mode.style("BASH") + fg(rgb, " ── ") + fg(rgb, gauge(10)) + " " + bold(fg(rgb, "10%")) + fg(rgb, " ") +
+		const head = fg(rgb, "── ") + mode.style("BASH") + fg(rgb, " ── ") + fg(rgb, gauge(10, 100)) + " " + bold(fg(rgb, "10%")) + fg(rgb, " ") +
 			fg(rgb, "── ") + bold(fg(rgb, "5:00")) + " " + fg(rgb, "█".repeat(20)) + fg(rgb, " ");
 		assert(lines[0]!.startsWith(head), JSON.stringify(lines[0]));
 		assert(lines[0]!.endsWith(fg(rgb, ` ${bold("auto-handoff")} ──`)));
@@ -133,7 +133,7 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		assert(editor.render(100)[0].includes(fg(rgb, "░".repeat(20))));
 		assert(top(100).includes(`0:00 ${"░".repeat(20)}`));
 		contextPercent = null;
-		assert(editor.render(100)[0].includes(`${fg(rgb, gauge(0))} ${dim(fg(rgb, "?"))}`));
+		assert(editor.render(100)[0].includes(`${fg(rgb, gauge(0, 100))} ${dim(fg(rgb, "?"))}`));
 		contextPercent = 10;
 		process.env.PI_CACHE_RETENTION = "long";
 		g.__piCacheTimerAt = Date.now() + 500;
@@ -169,17 +169,32 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		await emit("agent_start");
 		assert(await within(800, () => bottom() === "⠤".repeat(80)), "the wave snaps flat");
 		assert(await within(2500, () => edge(bottom())), "busy waves come back");
+		level = "max";
+		const narrowMeta = editor.render(55).at(-2);
+		assert.equal(g.__piWorkingTimer, undefined, "narrow mode stops the working indicator");
+		await sleep(150);
+		assert.equal(editor.render(55).at(-2), narrowMeta, "MAX colors are static");
+		assert(isWave(bottom(56), 56));
+		assert(g.__piWorkingTimer, "the working indicator resumes while busy");
+		level = "high";
 		await emit("agent_settled");
 
 		const run = (name: string, args: string) => ext.commands.get(name).handler(args, ctx);
 		await run("animation", "off");
 		assert.equal(bottom(40), "─".repeat(40));
+		assert.equal(bottom(56), "─".repeat(56), "widening preserves /animation off");
+		assert.equal(bottom(55), "─".repeat(55));
 		await run("animation", "on");
-		assert(isWave(bottom(40), 40));
+		assert.equal(bottom(55), "─".repeat(55), "narrow mode overrides /animation on");
+		assert(isWave(bottom(56), 56));
 		await run("braille", "pua");
-		assert.match(bottom(40), /^[\uF000-\uF0FF]{40}$/);
+		assert.match(bottom(80), /^[\uF000-\uF0FF]{80}$/);
+		assert.equal(bottom(55), "─".repeat(55));
+		assert.match(plain(editor.render(55)[0]), /[\u2800-\u28FF]{2}/);
+		assert.match(bottom(56), /^[\uF000-\uF0FF]{56}$/);
+		assert.match(plain(editor.render(56)[0]), /[\uF000-\uF0FF]{2}/);
 		await run("braille", "");
-		assert(isWave(bottom(40), 40));
+		assert(isWave(bottom(56), 56));
 		await run("braille", "bad");
 		assert.equal(g.__piBraillePua, false);
 		assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "nofs-theme-state.json"), "utf8")), { braille: "std" });
@@ -203,8 +218,10 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		} });
 		const meta = (width: number) => editor.render(width).at(-2);
 		assert(plain(meta(100)).includes("high  W-7%p 5h 100%"));
-		// "test  anthropic  ◆◆ high" (24) + 2 + "W-7%p 5h 100%" (13) needs inner 39, i.e. width 40.
-		assert(plain(meta(40)).includes("W-7%p") && !plain(meta(39)).includes("W-"));
+		assert.equal(plain(meta(56)).trimEnd(), "test  ◆◆ high  W-7%p 5h 100%");
+		assert.equal(plain(meta(57)).trimEnd(), "test  anthropic  ◆◆ high  W-7%p 5h 100%");
+		// Without the provider, the 28-cell row fits at width 29 (one cell of padding).
+		assert(plain(meta(29)).includes("W-7%p") && !plain(meta(28)).includes("W-"));
 		ctx.model.provider = "openai-codex";
 		assert(plain(meta(100)).trimEnd().endsWith("high  W--"));
 	});

@@ -163,11 +163,11 @@ test("footer layout, Git colors, black context gauge and cache ratios", () => {
 			{ [`⎇ ${label}`]: String(color), "⣀⡀": "0,0,0", "✅75.0%": String(RED), "90.0%": String(GREEN) });
 	}
 	context = { tokens: null, contextWindow: 200000, percent: null };
-	assert(line().includes(`${gauge(0)} --/200.0k`));
+	assert(line().includes(`${gauge(0, 200)} --/200.0k`));
 	context = { tokens: 100000, contextWindow: 200000, percent: 75 };
-	assert(line().includes(`${gauge(75)} 100.0k/200.0k`), "the reported percent wins over tokens / window");
+	assert(line().includes(`${gauge(75, 200)} 100.0k/200.0k`), "the reported percent wins over tokens / window");
 	context = undefined;
-	assert(line().includes(`${gauge(0)} --/200.0k`));
+	assert(line().includes(`${gauge(0, 200)} --/200.0k`));
 	gitChanged!(null);
 	assert(line().includes("∅ no git"));
 	gitChanged!(undefined);
@@ -176,11 +176,18 @@ test("footer layout, Git colors, black context gauge and cache ratios", () => {
 	assert(line().includes("!! 익명의 세션 !!"));
 	session = "s";
 	// Narrow fallbacks: left (10) + middle (8) + right (29) need 2 more spaces, then the middle goes, then the left is trimmed.
-	const right = `${gauge(0)} --/200.0k - ✅75.0% - 90.0%`;
+	const right = `${gauge(0, 49)} --/200.0k - ✅75.0% - 90.0%`;
 	assert.equal(line(49), `⌂ repo - s ⎇ main ? ${right}`);
 	assert.equal(line(48), `⌂ repo - s${" ".repeat(9)}${right}`);
 	assert.equal(line(39), `⌂ repo -  ${right}`);
 	assert.equal(line(33), right);
 	for (let width = 1; width <= 120; width++) assert(line(width).length <= width);
+	(globalThis as any).__piBraillePua = true;
+	try {
+		assert.match(line(55), /⡀\u2800/);
+		assert.match(line(56), /\uF040\uF000/);
+	} finally {
+		delete (globalThis as any).__piBraillePua;
+	}
 	component.dispose();
 });

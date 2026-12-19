@@ -62,7 +62,7 @@ export default function (pi: ExtensionAPI) {
 				const tokens = context?.tokens;
 				const capacity = context?.contextWindow ?? ctx.model?.contextWindow;
 				const percent = context?.percent ?? (tokens != null && capacity != null && capacity > 0 ? tokens / capacity * 100 : 0);
-				const right = fg([0, 0, 0], gauge(percent)) + // the context gauge is always black
+				const right = fg([0, 0, 0], gauge(percent, width)) + // the context gauge is always black
 					theme.fg("text", ` ${tokens == null ? "--" : fmt(tokens)}/${capacity == null ? "--" : fmt(capacity)}`) +
 					sep + ratio(cached.session, "✅") + sep + ratio(cached.recent);
 

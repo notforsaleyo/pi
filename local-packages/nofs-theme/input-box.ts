@@ -4,7 +4,7 @@ import { type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleW
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-	addPulse, bold, createWave, dim, fg, formatRemaining, FRAME_MS, gauge, type RGB,
+	addPulse, bold, COMPACT_WIDTH, createWave, dim, fg, formatRemaining, FRAME_MS, gauge, type RGB,
 	setAnimationEnabled, snapWave, stepWave, thinkingLabel, timerBar, waveLine,
 } from "./colors.ts";
 import { createSubscriptionUsage } from "./subscription-usage.ts";
@@ -63,14 +63,15 @@ export default function (pi: ExtensionAPI) {
 	const g = globalThis as any;
 	const requestRender = () => g.__piInputBox?.requestRender?.();
 	installUserMessageBox();
-	let animation = true;
+	let animation = true; // /animation preference, unchanged by resizing
+	let narrow = false;
+	const animating = () => animation && !narrow;
 	let agentBusy = false; // the bottom wave grows and speeds up while the agent works
 	let provider: string | undefined;
 	let subscription = createSubscriptionUsage();
 	let usageContext: ExtensionContext | undefined;
 	let restartDisplayTimer: (() => void) | undefined;
 	let workingFrame = "";
-	setAnimationEnabled(animation);
 	const showCacheTimer = () => !!provider && provider !== "openai" && !provider.startsWith("openai-");
 
 	// Busy: random working frames every 180 ms (never the same twice in a row). Idle: no timer.
@@ -78,7 +79,7 @@ export default function (pi: ExtensionAPI) {
 		agentBusy = busy;
 		clearInterval(g.__piWorkingTimer);
 		g.__piWorkingTimer = undefined;
-		if (!busy || !ctx?.hasUI) return;
+		if (!busy || narrow || !ctx?.hasUI) return;
 		const update = () => {
 			const choices = [..."▤▥▦▧▨▩"].filter((frame) => frame !== workingFrame);
 			workingFrame = choices[Math.floor(Math.random() * choices.length)]!;
@@ -90,7 +91,7 @@ export default function (pi: ExtensionAPI) {
 
 	let wave = createWave();
 	pi.on("agent_start", (_event, ctx) => {
-		if (animation) snapWave(wave); // the wave snaps flat, then restarts from the left
+		if (animating()) snapWave(wave); // the wave snaps flat, then restarts from the left
 		setBusy(true, ctx);
 	});
 	pi.on("agent_settled", () => setBusy(false));
@@ -138,8 +139,7 @@ export default function (pi: ExtensionAPI) {
 	}
 	toggleCommand("animation", "Toggle name/max effort and input wave animation: /animation [on|off] (session only)", ["on", "off"], (value) => {
 		animation = value ?? !animation;
-		setAnimationEnabled(animation);
-		restartDisplayTimer?.();
+		if (!narrow) restartDisplayTimer?.();
 		requestRender();
 		return `애니메이션(무지개, 물결) ${animation ? "켜짐" : "꺼짐"} (현재 세션)`;
 	});
@@ -174,20 +174,22 @@ export default function (pi: ExtensionAPI) {
 		let waveCols = Infinity; // last drawn width in dot columns; pulses past the right edge are dropped
 		let lastUsageRender = 0;
 		restartDisplayTimer = () => {
+			const animate = animating();
+			setAnimationEnabled(animate);
 			clearInterval(g.__piCacheDisplayTimer);
 			let lastStep = Date.now();
 			g.__piCacheDisplayTimer = setInterval(() => {
 				const now = Date.now();
 				// Clamped to 0.2 s so the wave does not jump after the event loop stalls.
-				if (animation) stepWave(wave, agentBusy, Math.min(0.2, (now - lastStep) / 1000), waveCols);
+				if (animate) stepWave(wave, agentBusy, Math.min(0.2, (now - lastStep) / 1000), waveCols);
 				lastStep = now;
 				const refreshUsage = now - lastUsageRender >= 5000;
 				if (refreshUsage) {
 					lastUsageRender = now;
 					subscription.refresh(pi, ctx, now);
 				}
-				if (animation || refreshUsage || (cacheLeft(now) ?? -Infinity) >= -1000) shared.requestRender?.();
-			}, animation ? FRAME_MS : 1000);
+				if (animate || refreshUsage || (cacheLeft(now) ?? -Infinity) >= -1000) shared.requestRender?.();
+			}, animate ? FRAME_MS : 1000);
 		};
 		restartDisplayTimer();
 		ctx.ui.setWidget("agent-mode", undefined); // the mode label lives in the border
@@ -200,7 +202,7 @@ export default function (pi: ExtensionAPI) {
 			const usage = ctx.getContextUsage();
 			const percent = usage?.percent == null ? dim(border("?")) : bold(border(`${Math.round(usage.percent)}%`));
 			const left = border("── ") + (mode ? mode.style(mode.label) : "") + border(" ── ") +
-				`${border(gauge(usage?.percent ?? 0))} ${percent}${border(" ")}`;
+				`${border(gauge(usage?.percent ?? 0, width))} ${percent}${border(" ")}`;
 			const room = (s: string) => width - visibleWidth(s) >= 2;
 			const handoff = border(` ${bold("auto-handoff")} ──`);
 			const right = g.__piAutoHandoff?.enabled && room(left + handoff) ? handoff : "";
@@ -232,7 +234,7 @@ export default function (pi: ExtensionAPI) {
 					}
 					const before = this.getText();
 					super.handleInput(data);
-					if (animation && this.getText() !== before) addPulse(wave); // typing sends a pulse along the wave
+					if (animating() && this.getText() !== before) addPulse(wave); // typing sends a pulse along the wave
 				}
 
 				// Rows: top border, empty, body..., empty, meta, bottom border, autocomplete...
@@ -249,6 +251,12 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				render(width: number): string[] {
+					const nextNarrow = width < COMPACT_WIDTH;
+					if (narrow !== nextNarrow) {
+						narrow = nextNarrow;
+						if (animation) restartDisplayTimer?.();
+						if (agentBusy) setBusy(true, ctx);
+					}
 					if (width < 12) {
 						geometry = undefined;
 						return super.render(width);
@@ -263,13 +271,14 @@ export default function (pi: ExtensionAPI) {
 					const row = (text: string) => boxRow(text, inner);
 
 					const model = ctx.model;
+					const vendor = model && width > COMPACT_WIDTH ? `  ${dim(model.provider)}` : "";
 					let meta = model
-						? `${bold(model.name ?? model.id)}  ${dim(model.provider)}  ${thinkingLabel(pi.getThinkingLevel())}`
+						? `${bold(model.name ?? model.id)}${vendor}  ${thinkingLabel(pi.getThinkingLevel())}`
 						: dim("no model");
 					const usage = subscription.label(model);
 					if (usage && visibleWidth(meta) + 2 + visibleWidth(usage) <= inner) meta += `  ${usage}`;
 					waveCols = width * 2;
-					const bottom = border(animation ? waveLine(width, wave) : LINE.repeat(width));
+					const bottom = border(animating() ? waveLine(width, wave) : LINE.repeat(width));
 					return [topBorder(width, border, mode), row(""), ...raw.slice(1, 1 + bodyRows).map(row), row(""), row(meta), bottom, ...below];
 				}
 			}
