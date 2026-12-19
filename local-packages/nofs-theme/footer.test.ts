@@ -173,7 +173,7 @@ test("footer layout, Git colors, black context gauge and cache ratios", () => {
 	gitChanged!(undefined);
 	assert(line().includes("⎇ main ?"));
 	session = undefined;
-	assert(line().includes("!! 익명의 세션 !!"));
+	assert.match(line(), /^⌂ repo +⎇ main/);
 	session = "s";
 	// Narrow fallbacks: left (10) + middle (8) + right (29) need 2 more spaces, then the middle goes, then the left is trimmed.
 	const right = `${gauge(0, 49)} --/200.0k - ✅75.0% - 90.0%`;

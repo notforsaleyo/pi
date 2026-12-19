@@ -6,9 +6,8 @@ import { BLUE, fg, gauge, GREEN, RED, YELLOW } from "./colors.ts";
 import { gitLabel, watchGitStatus, type GitStatus } from "./footer-git.ts";
 
 // One-line footer:
-//   ⌂ <folder> - <session name>   <git status>   <context gauge> <used>/<total> - ✅<session cache ratio> - <last 5 turns ratio>
+//   ⌂ <folder>[ - <session name>]   <git status>   <context gauge> <used>/<total> - ✅<session cache ratio> - <last 5 turns ratio>
 
-const ANON = "\x1b[1;31;4m!! 익명의 세션 !!\x1b[22;24;39m";
 const RECENT_TURNS = 5; // the "recent" cache ratio is token-weighted over the last N assistant messages
 const fmt = (n: number) => (n < 1000 ? `${n}` : n < 1_000_000 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1_000_000).toFixed(2)}M`);
 
@@ -51,7 +50,7 @@ export default function (pi: ExtensionAPI) {
 				const leaf = ctx.sessionManager.getLeafId();
 				if (leaf !== cachedLeaf) [cachedLeaf, cached] = [leaf, cacheUsage(ctx.sessionManager)];
 				const name = pi.getSessionName();
-				const left = theme.fg("accent", `⌂ ${basename(ctx.cwd ?? process.cwd()) || "/"}`) + sep + (name ? theme.fg("text", name) : ANON);
+				const left = theme.fg("accent", `⌂ ${basename(ctx.cwd ?? process.cwd()) || "/"}`) + (name ? sep + theme.fg("text", name) : "");
 				// Behind always wins over dirty; an unavailable query is never painted as clean.
 				const mid = gitStatus
 					? fg(gitStatus.behind > 0 ? RED : gitStatus.dirty ? YELLOW : BLUE, `⎇ ${gitLabel(gitStatus)}`)
