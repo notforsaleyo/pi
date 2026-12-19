@@ -30,7 +30,7 @@ export async function pickSession(ctx: ExtensionCommandContext, agentDir: string
 	const activeFile = ctx.sessionManager.getSessionFile();
 	const projectDir = sessionDirectory(root, cwd);
 	if (!samePath(ctx.sessionManager.getSessionDir(), sessionDirectory(join(agentDir, "sessions"), cwd))) {
-		throw new Error("현재는 기본 sessions/<작업 폴더> 저장 구조만 지원합니다. 사용자 지정 sessionDir은 이동하지 않습니다.");
+		throw new Error("Only the default sessions/<working folder> layout is supported. Sessions in a custom sessionDir are not moved.");
 	}
 	const sort = (sessions: SessionInfo[]) => sessions.sort((a, b) =>
 		b.modified.getTime() - a.modified.getTime() || b.path.localeCompare(a.path));
@@ -90,7 +90,7 @@ export async function pickSession(ctx: ExtensionCommandContext, agentDir: string
 			!Number.isInteger(layout.maxVisible) || typeof layout.searchInput?.render !== "function" ||
 			!("confirmingDeletePath" in layout)) {
 			dispose();
-			throw new Error("현재 pi의 세션 목록 구조가 변경되어 아카이브 화면을 구성할 수 없습니다.");
+			throw new Error("The session list structure of this pi version changed; cannot build the archive view.");
 		}
 
 		const nativeHeaderRender = header.render.bind(header);
@@ -152,7 +152,7 @@ export async function pickSession(ctx: ExtensionCommandContext, agentDir: string
 			} else if (!archived && matchesKey(data, "ctrl+space")) {
 				if (path) toggle([path]);
 			} else if (!archived && matchesKey(data, "ctrl+a")) {
-				if (header.loading) list.onError?.("목록을 모두 불러온 뒤 전체 선택하십시오.");
+				if (header.loading) list.onError?.("Select all after the list has finished loading.");
 				else toggle(layout.filteredSessions.map(({ session }) => session.path));
 			} else if (!archived && checked.size && keybindings.matches(data, "tui.select.confirm")) {
 				list.onSelect?.(checked.values().next().value!);
@@ -161,12 +161,12 @@ export async function pickSession(ctx: ExtensionCommandContext, agentDir: string
 			}
 		};
 		const actionHint = archived
-			? "Enter: 복원 후 재개 / Ctrl+U: 복원만"
-			: "Ctrl+Space: 선택 / Ctrl+A: 검색 결과 전체 선택·해제 / Enter: 보관";
+			? "Enter: restore and resume / Ctrl+U: restore only"
+			: "Ctrl+Space: select / Ctrl+A: select/deselect all results / Enter: archive";
 		const nativeRender = selector.render.bind(selector);
 		selector.render = (width) => [
 			truncateToWidth(theme.fg("accent", actionHint), width),
-			truncateToWidth(theme.fg("muted", "다른 pi에서 열린 세션은 닫은 뒤 이동하십시오."), width),
+			truncateToWidth(theme.fg("muted", "Close sessions open in other pi instances before moving them."), width),
 			...nativeRender(width),
 		];
 		// Return the native focus/input/invalidation implementation, not a proxy.

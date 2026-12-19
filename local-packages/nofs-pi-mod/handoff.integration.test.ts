@@ -162,7 +162,7 @@ test("real Pi runtime: one nudge, model-chosen handoff, mode/model inheritance a
 		if (!["plan", "spec", "bash"].includes(scenario)) {
 			assert.equal(f.runtime.session, first, "only an accepted model request may switch sessions");
 			assert.equal(enabled(), ["no-request", "input-after-request"].includes(scenario));
-			assert.equal(f.notices.some((s) => s.includes("반복 실패")), ["note-error", "cancel-switch", "existing-note", "new-input"].includes(scenario));
+			assert.equal(f.notices.some((s) => s.includes("repeated failures")), ["note-error", "cancel-switch", "existing-note", "new-input"].includes(scenario));
 			assert.equal(existsSync(f.note), ["cancel-switch", "existing-note"].includes(scenario));
 			if (scenario === "existing-note") assert.equal(await readFile(f.note, "utf8"), "Unconsumed note");
 			assert.equal(newRequests(), ["input-after-request", "new-input"].includes(scenario));
@@ -312,7 +312,7 @@ test("deferred handover persists and resumes without a model call", { skip, time
 		if (keepsFile) assert.equal(await readFile(f.note, "utf8"), scenario === "replaced-note" ? "A newer note" : NOTE);
 		if (["memory", "write-failure", "note-write-failure", "not-saved"].includes(scenario)) {
 			assert(!manager.getBranch().some((e: any) => e.type === "custom_message" && e.content === NOTE));
-			assert(f.notices.some((s) => s.includes(scenario === "memory" ? "비영속" : "실패")), f.notices.join("\n"));
+			assert(f.notices.some((s) => s.includes(scenario === "memory" ? "non-persistent" : "Failed")), f.notices.join("\n"));
 			return;
 		}
 		assert.deepEqual(visibleNotes, [NOTE], "the UI receives the note through the normal visible message event");

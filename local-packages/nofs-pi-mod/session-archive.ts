@@ -7,11 +7,11 @@ export default function (pi: ExtensionAPI) {
 	let busy = false;
 	const run = async (area: SessionArea, args: string, ctx: ExtensionCommandContext) => {
 		if (ctx.mode !== "tui") {
-			ctx.ui.notify("세션 보관 명령은 대화형 TUI에서만 사용할 수 있습니다.", "error");
+			ctx.ui.notify("Session archive commands are only available in the interactive TUI.", "error");
 			return;
 		}
 		if (args.trim()) {
-			ctx.ui.notify(area === "sessions" ? "사용법: /archive" : "사용법: /show-archived", "info");
+			ctx.ui.notify(area === "sessions" ? "Usage: /archive" : "Usage: /show-archived", "info");
 			return;
 		}
 		if (busy) return;
@@ -26,21 +26,21 @@ export default function (pi: ExtensionAPI) {
 				if (area === "sessions") {
 					const { moved, failed } = await archiveSessions(agentDir, selected.paths, ctx.sessionManager.getSessionFile());
 					const details = failed.slice(0, 5).map(({ source, message }) => `${basename(source)}: ${message}`);
-					if (failed.length > 5) details.push(`외 ${failed.length - 5}개. 실패한 세션은 /archive에서 다시 확인하십시오.`);
+					if (failed.length > 5) details.push(`and ${failed.length - 5} more. Check the failed sessions again in /archive.`);
 					ctx.ui.notify(failed.length
-						? [`보관 ${moved}개 / 실패 ${failed.length}개`, ...details].join("\n")
-						: `보관했습니다: ${moved}개 세션`, failed.length ? "warning" : "info");
+						? [`Archived ${moved} / failed ${failed.length}`, ...details].join("\n")
+						: `Archived ${moved} session(s)`, failed.length ? "warning" : "info");
 					return;
 				}
 				// Only replacing the conversation waits; browsing and file moves do not.
 				if (selected.resume) {
-					if (!ctx.isIdle()) ctx.ui.notify("현재 작업이 끝나면 선택한 세션을 복원하고 재개합니다.", "info");
+					if (!ctx.isIdle()) ctx.ui.notify("The selected session will be restored and resumed when the current task finishes.", "info");
 					await ctx.waitForIdle();
 				}
 				target = await moveSession(agentDir, selected.paths[0], area, ctx.sessionManager.getSessionFile());
-				ctx.ui.notify(`복원했습니다: ${basename(target)}`, "info");
+				ctx.ui.notify(`Restored: ${basename(target)}`, "info");
 			} catch (error) {
-				ctx.ui.notify(`세션 이동 실패: ${error instanceof Error ? error.message : String(error)}`, "error");
+				ctx.ui.notify(`Failed to move session: ${error instanceof Error ? error.message : String(error)}`, "error");
 				return;
 			}
 			if (!selected.resume) return;
@@ -50,12 +50,12 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const result = await ctx.switchSession(target, {
 					withSession: async (fresh) => {
-						fresh.ui.notify("보관된 세션을 복원하고 재개했습니다.", "info");
+						fresh.ui.notify("Restored and resumed the archived session.", "info");
 					},
 				});
-				if (result.cancelled) ctx.ui.notify("재개는 취소되었습니다. 복원한 세션은 Ctrl+S에서 찾을 수 있습니다.", "info");
+				if (result.cancelled) ctx.ui.notify("Resume was cancelled. The restored session can be found with Ctrl+S.", "info");
 			} catch (error) {
-				throw new Error(`복원은 완료했으나 재개하지 못했습니다. Ctrl+S에서 다시 여십시오: ${target}`, { cause: error });
+				throw new Error(`Restored, but could not resume. Reopen it with Ctrl+S: ${target}`, { cause: error });
 			}
 		} finally {
 			busy = false;

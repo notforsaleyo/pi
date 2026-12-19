@@ -59,7 +59,7 @@ test("thresholds prefer the exact model, fail closed on invalid values; names in
 
 	assert.equal(nextHandoffName("작업명"), "작업명_1");
 	assert.equal(nextHandoffName(" 작업_9 "), "작업_10");
-	assert.equal(nextHandoffName(undefined), "이름 없음_1");
+	assert.equal(nextHandoffName(undefined), "Unnamed_1");
 	assert.equal(nextHandoffName("a_9007199254740992"), "a_9007199254740993");
 });
 
@@ -76,7 +76,7 @@ test("default off; explicit switches persist, repaint and survive reload; a sepa
 	await h.command("off");
 	assert.equal((globalThis as any).__piAutoHandoff.enabled, false);
 	await h.command("invalid");
-	assert.match(h.notices.at(-1)!, /사용법/);
+	assert.match(h.notices.at(-1)!, /Usage/);
 	h.entries.length = 0;
 	h.emit("session_start", { reason: "new" });
 	assert.equal(h.state.enabled, false);
@@ -155,7 +155,7 @@ test("input, cancellation or off after a request cancels the switch; a failed sw
 	h.emit("agent_settled", { aborted: true });
 	await h.command("");
 	assert.equal(h.state.enabled, false);
-	assert.match(h.notices.at(-1)!, /반복 실패/);
+	assert.match(h.notices.at(-1)!, /repeated failures/);
 	h.turn();
 	h.emit("agent_settled", { aborted: false });
 	assert.equal(h.counts.handoffs, 1);

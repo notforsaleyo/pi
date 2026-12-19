@@ -3,27 +3,16 @@ import { dirname, join, sep } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { AUTO_HANDOFF_ENTRY, AUTO_HANDOFF_TASK, nextHandoffName, registerAutoHandoff } from "./auto-handoff.ts";
 
-// /handoff [이름] (--purge) (--force) (-- 작업): 현재 세션(따뜻한 캐시)에 핸드오프 노트를 쓰게 하고,
-//   <cwd>/.pi/handoff.md 에 저장한 뒤 지정한 이름으로 새 세션을 시작한다. 입력창에는 /handover 가 채워져 있다.
-//   이름은 첫 -- 앞까지의 문자열을 trim 한 값이며 필수다. 단독 -- 뒤는 전부 작업으로 취급한다.
-//   UI 가 있으면 노트 작성 전에 요약 중점을 묻는다 (작성 안 함 / 직접 작성). Esc 는 핸드오프 전체를 취소한다.
-//   요약 중점은 노트를 쓰는 현재 세션에만 전달되고 handoff.md 에는 저장하지 않는다.
-//   작업은 노트 작성 요청과 handoff.md 의 ## Task 양쪽에 들어간다.
-//   handoff.md 가 이미 있으면 경고만 하고 중단한다. --force 가 있으면 확인 없이 덮어쓴다.
-//   --purge 가 있으면 새 세션이 만들어진 뒤 현재 세션 파일을 바로 삭제한다 (확인 없음, 휴지통 없음).
-// /handover [--defer]: handoff.md 를 읽어 메시지로 전송하고 파일을 삭제한다.
-//   idle 상태에서만 보내며, 원문이 영속 세션에 저장된 것을 확인한 뒤 삭제한다.
-//   --defer 는 실행한 명령을 사용자 메시지로 기록하고, 노트를 무응답 custom 메시지로 저장한다.
-// /fresh [--purge] [이름]: 빈 새 세션을 만들고 직전 이름은 모델에 전달하지 않는 UI 알림으로 표시한다.
-//   --purge 는 /handoff 와 같다.
-// 프롬프트 지시문과 전체 흐름은 default-anton/pi-handoff (Apache-2.0) 를 참고했다.
+// Prompt instructions and overall flow are based on default-anton/pi-handoff (Apache-2.0).
+// /handoff: the name ends at the first "--"; a standalone "--" makes the rest the task.
+// --purge (/handoff, /fresh): deletes the previous session file right after the new session is created (no confirmation, no trash).
 
 const TIMEOUT_MS = 5 * 60 * 1000;
 const POLL_MS = 100;
 const DELIVERY_CHECK_MS = 1500;
 const MODEL_ENTRY = "handoff-model";
 const LINEAGE_ENTRY = "auto-handoff-lineage";
-const USAGE = "/handoff [다음 세션 이름] (--purge) (--force) (-- 다음 세션에서 할 일)";
+const USAGE = "/handoff [next session name] (--purge) (--force) (-- task for the next session)";
 const AUTO_FOCUS = "Focus on the current task and the conversation since that task began. Exclude earlier discussions unrelated to the current task. Retain earlier context only when it directly affects the current task's requirements, decisions, constraints, or pending approvals. Do not treat unrelated earlier requests as unfinished work to resume.";
 const AUTO_NOTE = "For this automatic handoff, include the user's actual goal, unfinished steps, exact stopping point, completed results, and pending approvals/questions. The generic continuation task below does not describe the original request; preserve its specifics here.";
 
@@ -61,7 +50,7 @@ export function parseHandoffArgs(args: string) {
 	while (rest) {
 		if (/^--(\s|$)/.test(rest)) {
 			task = rest.slice(2).trim();
-			break; // 작업 안의 옵션처럼 보이는 문자열은 다시 해석하지 않는다.
+			break; // option-like text inside the task is not parsed again
 		}
 		const option = /^(--purge|--force)(\s+|$)/.exec(rest);
 		if (!option) return null;
@@ -77,11 +66,11 @@ const exists = (p: string) => access(p).then(() => true, () => false);
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const isUser = (e: SessionEntry) => e.type === "message" && (e.message as any).role === "user";
 
-// newSession 이후에는 ctx 가 이전 세션을 가리키지 않으므로 미리 저장한다. --purge 를 적용할 수 없으면 null.
+// Must be read before newSession(), after which ctx no longer points at the old session. Returns null if --purge cannot be applied.
 function sessionFileBefore(ctx: ExtensionCommandContext, purge: boolean): string | undefined | null {
 	const file = ctx.sessionManager.getSessionFile();
 	if (!purge || file?.includes(`${sep}sessions${sep}`)) return file;
-	ctx.ui.notify("현재 세션 파일 경로를 확인할 수 없어 --purge 를 적용할 수 없습니다. 중단합니다.", "error");
+	ctx.ui.notify("Cannot determine the current session file path, so --purge cannot be applied. Aborting.", "error");
 	return null;
 }
 
@@ -105,7 +94,6 @@ function messageText(entry: SessionEntry): string {
 		.trim();
 }
 
-// 요청 user 메시지 이후에 끝까지 응답한 assistant 메시지의 텍스트를 찾는다.
 function findNote(branch: SessionEntry[], from: number, request: string): string | null | undefined {
 	let requestAt = -1;
 	for (let i = branch.length - 1; i >= from; i--) {
@@ -114,8 +102,8 @@ function findNote(branch: SessionEntry[], from: number, request: string): string
 			break;
 		}
 	}
-	if (requestAt === -1) return undefined; // 아직 요청이 세션에 기록되지 않음
-	// 요약 도중 들어온 사용자 요청의 답변을 핸드오프 노트로 오인하지 않는다.
+	if (requestAt === -1) return undefined; // request not recorded in the session yet
+	// A user message arrived mid-summary; its reply is not the handoff note.
 	if (branch.slice(requestAt + 1).some(isUser)) return null;
 	for (let i = branch.length - 1; i > requestAt; i--) {
 		const e = branch[i]!;
@@ -123,12 +111,12 @@ function findNote(branch: SessionEntry[], from: number, request: string): string
 		if ((e.message as any).stopReason !== "stop") return null;
 		return messageText(e) || null;
 	}
-	return undefined; // 아직 응답 없음
+	return undefined; // no reply yet
 }
 
 async function waitForNote(ctx: ExtensionCommandContext, from: number, request: string, active: () => boolean): Promise<string | null> {
 	const deadline = Date.now() + TIMEOUT_MS;
-	// pi.sendUserMessage 는 void 이므로 저장된 응답과 idle 상태로 완료를 확인한다.
+	// pi.sendUserMessage returns void, so completion is detected from the stored reply and the idle state.
 	while (active() && Date.now() < deadline) {
 		if (ctx.isIdle()) {
 			const note = findNote(ctx.sessionManager.getBranch(), from, request);
@@ -142,15 +130,16 @@ async function waitForNote(ctx: ExtensionCommandContext, from: number, request: 
 
 export default function (pi: ExtensionAPI) {
 	pi.registerCommand("fresh", {
-		description: "Start a named new session (usage: /fresh [--purge] [new session name])",
+		description: "Start a named new session (usage: /fresh [new session name] [--purge])",
 		handler: async (args, ctx) => {
-			const purge = /^--purge(\s|$)/.test(args.trim());
-			const name = purge ? args.trim().slice("--purge".length).trim() : args.trim();
+			const trimmed = args.trim();
+			const purge = /(^|\s)--purge$/.test(trimmed);
+			const name = purge ? trimmed.slice(0, -"--purge".length).trim() : trimmed;
 			if (!name) {
-				ctx.ui.notify("사용법: /fresh [--purge] [새 세션 이름]", "info");
+				ctx.ui.notify("Usage: /fresh [new session name] [--purge]", "info");
 				return;
 			}
-			const previousName = ctx.sessionManager.getSessionName() || "이름 없음";
+			const previousName = ctx.sessionManager.getSessionName() || "Unnamed";
 			const oldFile = sessionFileBefore(ctx, purge);
 			if (oldFile === null) return;
 			await ctx.newSession({
@@ -158,8 +147,8 @@ export default function (pi: ExtensionAPI) {
 					sessionManager.appendSessionInfo(name);
 				},
 				withSession: async (newCtx) => {
-					newCtx.ui.notify(`직전 세션: ${previousName}${purge ? " (삭제됨)" : ""}`, "info");
-					if (purge && oldFile) await unlinkOrWarn(newCtx, oldFile, "이전 세션 삭제에 실패했습니다");
+					newCtx.ui.notify(`Previous session: ${previousName}${purge ? " (deleted)" : ""}`, "info");
+					if (purge && oldFile) await unlinkOrWarn(newCtx, oldFile, "Failed to delete the previous session");
 				},
 			});
 		},
@@ -178,7 +167,7 @@ export default function (pi: ExtensionAPI) {
 		const model = ctx.modelRegistry.find(selection.provider, selection.id);
 		if (!model || !await pi.setModel(model)) {
 			auto.setEnabled(false);
-			ctx.ui.notify("이전 모델을 복원하지 못했습니다. 자동 재개하지 않습니다.", "error");
+			ctx.ui.notify("Could not restore the previous model. Not resuming automatically.", "error");
 			return;
 		}
 		pi.setThinkingLevel(selection.thinkingLevel ?? pi.getThinkingLevel());
@@ -191,11 +180,11 @@ export default function (pi: ExtensionAPI) {
 
 		const file = handoffPath(ctx.cwd);
 		if (!force && (await exists(file))) {
-			notify(`${file} 이(가) 이미 있습니다. 아직 /handover 로 소비되지 않은 핸드오프일 수 있어 중단합니다. 덮어쓰려면 /handoff [다음 세션 이름] --force 를 사용하십시오.`, "warning");
+			notify(`${file} already exists. It may be a handoff not yet consumed by /handover, so aborting. To overwrite, use /handoff [next session name] --force.`, "warning");
 			return;
 		}
 		if (!ctx.model) {
-			notify("모델이 선택되어 있지 않습니다.", "error");
+			notify("No model selected.", "error");
 			return;
 		}
 		const oldFile = sessionFileBefore(ctx, purge);
@@ -204,14 +193,13 @@ export default function (pi: ExtensionAPI) {
 		await ctx.waitForIdle();
 		if (stopped()) return;
 
-		// 수동 실행에서만 요약 중점을 묻는다.
 		let focus = automatic ? AUTO_FOCUS : "";
 		if (!automatic && ctx.hasUI) {
-			const WRITE = "직접 작성";
-			const choice = await ctx.ui.select("요약 중점 (노트 작성에만 쓰이고 다음 세션에는 전달되지 않습니다)", ["작성 안 함", WRITE]);
-			const text = choice === WRITE ? await ctx.ui.editor("요약 중점을 입력하십시오:", "") : "";
+			const WRITE = "Write focus";
+			const choice = await ctx.ui.select("Summary focus (used only for writing the note; not passed to the next session)", ["None", WRITE]);
+			const text = choice === WRITE ? await ctx.ui.editor("Enter the summary focus:", "") : "";
 			if (choice === undefined || text === undefined) {
-				notify("핸드오프를 취소했습니다.", "info");
+				notify("Handoff cancelled.", "info");
 				return;
 			}
 			focus = text.trim();
@@ -224,11 +212,11 @@ export default function (pi: ExtensionAPI) {
 		const from = ctx.sessionManager.getBranch().length;
 
 		pi.sendUserMessage(request, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
-		notify("핸드오프 노트를 만드는 중...", "info");
+		notify("Writing handoff note...", "info");
 		const note = await waitForNote(ctx, from, request, () => !stopped());
 		if (stopped()) return;
 		if (!note) {
-			notify("핸드오프 노트를 받지 못했습니다. 현재 세션은 그대로 둡니다.", "error");
+			notify("Did not receive a handoff note. Keeping the current session.", "error");
 			return;
 		}
 
@@ -236,13 +224,13 @@ export default function (pi: ExtensionAPI) {
 			await mkdir(dirname(file), { recursive: true });
 			await writeFile(file, task ? `${note}\n\n---\n\n## Task\n${task}` : note, { encoding: "utf8", flag: force ? "w" : "wx" });
 		} catch (error) {
-			notify(`handoff.md 저장에 실패했습니다: ${(error as Error).message}. 현재 세션은 그대로 둡니다.`, "error");
+			notify(`Failed to save handoff.md: ${(error as Error).message}. Keeping the current session.`, "error");
 			return;
 		}
 
 		if (stopped()) return;
 		if (automatic && ctx.hasPendingMessages()) {
-			notify("대기 중인 사용자 입력이 있어 자동 전환을 중단했습니다. 핸드오프 노트는 보존합니다.", "warning");
+			notify("Queued user input exists, so the automatic switch was stopped. The handoff note is kept.", "warning");
 			return;
 		}
 		const modeEntry = ctx.sessionManager.getEntries().findLast((e) => e.type === "custom" && e.customType === "agent-mode" &&
@@ -254,8 +242,7 @@ export default function (pi: ExtensionAPI) {
 		const lineage = automatic ? ctx.sessionManager.getBranch().findLast((e) =>
 			e.type === "custom" && e.customType === LINEAGE_ENTRY) : undefined;
 		const root = lineage?.type === "custom" ? (lineage.data as { rootSession?: string } | undefined)?.rootSession : undefined;
-		// 자동 전환은 같은 기준 세션 아래에 형제로 만들고, 직전 세션은 별도로 기록한다.
-		// 수동 전환은 부모 없이 완전히 별개의 세션으로 만든다.
+		// Automatic: sibling under the same root session, previous session recorded separately. Manual: standalone session with no parent.
 		const parentSession = !automatic ? undefined : typeof root === "string" && root ? root : oldFile;
 		const result = await ctx.newSession({
 			parentSession,
@@ -264,7 +251,7 @@ export default function (pi: ExtensionAPI) {
 				sessionManager.appendCustomEntry("agent-mode", { mode });
 				sessionManager.appendCustomEntry(AUTO_HANDOFF_ENTRY, { enabled });
 				sessionManager.appendCustomEntry(MODEL_ENTRY, selection);
-				// 사용자 메시지로 먼저 저장하여 재개 실패/종료 시에도 노트를 잃지 않는다.
+				// Stored as a user message first so the note survives a failed resume or exit.
 				if (automatic) {
 					sessionManager.appendCustomEntry(LINEAGE_ENTRY, { rootSession: parentSession, previousSession: oldFile });
 					sessionManager.appendMessage({ role: "user", content: note, timestamp: Date.now() });
@@ -273,24 +260,24 @@ export default function (pi: ExtensionAPI) {
 			withSession: async (newCtx) => {
 				if (!automatic) {
 					newCtx.ui.setEditorText("/handover");
-					if (purge && oldFile) await unlinkOrWarn(newCtx, oldFile, "이전 세션 삭제에 실패했습니다");
-					newCtx.ui.notify(`핸드오프를 ${file} 에 저장했습니다. Enter 로 /handover 를 실행하십시오.`, "info");
+					if (purge && oldFile) await unlinkOrWarn(newCtx, oldFile, "Failed to delete the previous session");
+					newCtx.ui.notify(`Handoff saved to ${file}. Press Enter to run /handover.`, "info");
 					return;
 				}
 				newCtx.ui.setEditorText(draft);
 				if (newCtx.model?.provider !== selection.provider || newCtx.model?.id !== selection.id ||
 					!(globalThis as any).__piAutoHandoff?.enabled) {
-					newCtx.ui.notify("계승 상태를 복원하지 못해 자동 재개를 중단했습니다. 노트는 보존합니다.", "error");
+					newCtx.ui.notify("Could not restore the inherited state, so automatic resume was stopped. The note is kept.", "error");
 					return;
 				}
-				await unlinkOrWarn(newCtx, file, "핸드오프 노트 정리에 실패했습니다");
-				newCtx.ui.notify(`${name} 세션에서 이어서 진행합니다.`, "info");
+				await unlinkOrWarn(newCtx, file, "Failed to clean up the handoff note");
+				newCtx.ui.notify(`Continuing in session ${name}.`, "info");
 				await newCtx.sendUserMessage(task);
 			},
 		});
 
 		if (result.cancelled) {
-			notify(`새 세션 생성이 취소되어 현재 세션을 그대로 둡니다. 노트는 ${file} 에 남아 있습니다.`, "info");
+			notify(`New session creation was cancelled. Keeping the current session; the note remains at ${file}.`, "info");
 			return;
 		}
 		return true;
@@ -301,11 +288,11 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const parsed = parseHandoffArgs(args);
 			if (!parsed) {
-				ctx.ui.notify(`이름이 없거나 옵션 형식이 잘못되었습니다. 사용법: ${USAGE}`, "warning");
+				ctx.ui.notify(`Missing name or invalid options. Usage: ${USAGE}`, "warning");
 				return;
 			}
 			if (auto.busy) {
-				ctx.ui.notify("이미 핸드오프를 진행 중입니다.", "warning");
+				ctx.ui.notify("A handoff is already in progress.", "warning");
 				return;
 			}
 			auto.busy = true;
@@ -313,7 +300,7 @@ export default function (pi: ExtensionAPI) {
 				await runHandoff(parsed, ctx);
 			} catch (error) {
 				if (auto.disposed) throw error;
-				ctx.ui.notify(`핸드오프 실패: ${(error as Error).message}`, "error");
+				ctx.ui.notify(`Handoff failed: ${(error as Error).message}`, "error");
 			} finally {
 				auto.busy = false;
 			}
@@ -326,32 +313,32 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const option = args.trim();
 			if (option && option !== "--defer") {
-				ctx.ui.notify("사용법: /handover [--defer]", "warning");
+				ctx.ui.notify("Usage: /handover [--defer]", "warning");
 				return;
 			}
 			if (auto.busy || !ctx.isIdle() || ctx.hasPendingMessages()) {
-				ctx.ui.notify("진행 중인 작업이나 대기 입력을 마친 뒤 /handover 를 실행하십시오.", "warning");
+				ctx.ui.notify("Finish or cancel the running task and queued input, then run /handover.", "warning");
 				return;
 			}
 			auto.busy = true;
 			const file = handoffPath(ctx.cwd);
-			const changed = () => ctx.ui.notify("핸드오프 파일이 변경되어 삭제하지 않았습니다.", "warning");
+			const changed = () => ctx.ui.notify("The handoff file changed, so it was not deleted.", "warning");
 			try {
 				const raw = await readFile(file, "utf8");
 				const text = raw.trim();
 				if (!text) {
-					ctx.ui.notify(`${file} 이(가) 비어 있습니다.`, "warning");
+					ctx.ui.notify(`${file} is empty.`, "warning");
 					return;
 				}
 				const sessionFile = ctx.sessionManager.getSessionFile();
 				const sessionId = ctx.sessionManager.getSessionId();
 				if (option === "--defer") {
 					if (!sessionFile) {
-						ctx.ui.notify("비영속 세션에는 노트를 보관할 수 없습니다. 파일을 보존했습니다.", "warning");
+						ctx.ui.notify("Cannot store the note in a non-persistent session. The file is kept.", "warning");
 						return;
 					}
 					if (!ctx.isIdle() || ctx.hasPendingMessages()) {
-						ctx.ui.notify("진행 중인 작업이나 대기 입력이 있어 노트를 보존했습니다.", "warning");
+						ctx.ui.notify("A task or queued input is in progress, so the note is kept.", "warning");
 						return;
 					}
 					// shortcut: custom messages cannot persist a fresh session; use the live manager until Pi exposes a no-turn user-message API.
@@ -362,13 +349,13 @@ export default function (pi: ExtensionAPI) {
 					const saved = (await readFile(sessionFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as SessionEntry);
 					if (!saved.some((entry) => entry.type === "custom_message" && entry.customType === "handover-note" &&
 						(entry.details as { requestId?: string } | undefined)?.requestId === requestId && entry.content === text)) {
-						throw new Error("노트의 디스크 저장을 확인하지 못했습니다. 원본 파일을 보존합니다.");
+						throw new Error("Could not confirm the note was saved to disk. The original file is kept.");
 					}
 					const current = await readFile(file, "utf8");
 					if (auto.disposed || ctx.sessionManager.getSessionId() !== sessionId) return;
 					if (current === raw) await unlink(file);
 					else changed();
-					if (!auto.disposed) ctx.ui.notify("노트를 세션에 저장했습니다. 모델은 호출하지 않았습니다. 종료 후 pi --resume 으로 다시 열 수 있습니다.", "info");
+					if (!auto.disposed) ctx.ui.notify("Note saved to the session. The model was not called. After quitting, reopen it with pi --resume.", "info");
 					return;
 				}
 				const previous = new Set(ctx.sessionManager.getBranch().map((entry) => entry.id));
@@ -386,9 +373,9 @@ export default function (pi: ExtensionAPI) {
 					}
 					await sleep(POLL_MS);
 				}
-				if (!auto.disposed) ctx.ui.notify("노트의 영속 저장을 확인하지 못해 파일을 보존했습니다. 전달 여부를 확인한 뒤 재시도하십시오.", "warning");
+				if (!auto.disposed) ctx.ui.notify("Could not confirm the note was persisted, so the file is kept. Check whether it was delivered, then retry.", "warning");
 			} catch (error) {
-				if (!auto.disposed) ctx.ui.notify(`핸드오프 전달 또는 파일 정리에 실패했습니다: ${(error as Error).message}`, "warning");
+				if (!auto.disposed) ctx.ui.notify(`Failed to deliver the handoff or clean up the file: ${(error as Error).message}`, "warning");
 			} finally {
 				auto.busy = false;
 			}

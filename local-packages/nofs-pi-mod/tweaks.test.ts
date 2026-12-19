@@ -40,7 +40,7 @@ test("purge deletes only the confirmed session after shutdown writers finish", a
 				await handler("", {
 					hasUI: true, isIdle: () => true, hasPendingMessages: () => false,
 					sessionManager: { getSessionFile: () => scenario === "ephemeral" ? undefined : file, getSessionName: () => "test" },
-					ui: { confirm: async (_title, message) => { assert(message.includes("복구할 수 없습니다")); return scenario !== "cancel"; }, notify() {} },
+					ui: { confirm: async (_title, message) => { assert.equal(message, "Delete the current session permanently and quit Pi?"); return scenario !== "cancel"; }, notify() {} },
 					shutdown: () => {
 						requested = true;
 						shutdown({ reason: scenario === "reload" ? "reload" : "quit" });

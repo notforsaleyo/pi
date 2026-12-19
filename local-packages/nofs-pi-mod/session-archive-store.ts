@@ -24,7 +24,7 @@ export function counterpart(agentDir: string, source: string, from: SessionArea)
 		!parts[0].startsWith("--") || !parts[0].endsWith("--") ||
 		!parts[1].endsWith(".jsonl")
 	) {
-		throw new Error("기본 세션 폴더 안의 JSONL 파일만 이동할 수 있습니다.");
+		throw new Error("Only JSONL files inside the default session folder can be moved.");
 	}
 	const to: SessionArea = from === "sessions" ? "archived-sessions" : "sessions";
 	return join(agentDir, to, rel);
@@ -33,7 +33,7 @@ export function counterpart(agentDir: string, source: string, from: SessionArea)
 async function assertDirectory(path: string): Promise<void> {
 	const info = await lstat(path);
 	if (!info.isDirectory() || info.isSymbolicLink()) {
-		throw new Error(`심볼릭 링크 또는 일반 폴더가 아닌 경로는 지원하지 않습니다: ${path}`);
+		throw new Error(`Paths that are symlinks or not regular folders are not supported: ${path}`);
 	}
 }
 
@@ -57,14 +57,14 @@ export async function sessionFolders(root: string): Promise<string[]> {
 export async function moveSession(agentDir: string, source: string, from: SessionArea, activeFile?: string): Promise<string> {
 	const target = counterpart(agentDir, source, from);
 	if (activeFile && (samePath(source, activeFile) || samePath(target, activeFile))) {
-		throw new Error("현재 열린 세션은 이동할 수 없습니다.");
+		throw new Error("The currently open session cannot be moved.");
 	}
 
 	await assertDirectory(join(agentDir, from));
 	await assertDirectory(dirname(source));
 	const before = await lstat(source);
 	if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
-		throw new Error("일반 단일 세션 파일만 이동할 수 있습니다. 링크 또는 중복 이동 상태를 확인하십시오.");
+		throw new Error("Only regular single session files can be moved. Check for links or a duplicate move.");
 	}
 
 	for (const dir of [dirname(dirname(target)), dirname(target)]) {
@@ -76,7 +76,7 @@ export async function moveSession(agentDir: string, source: string, from: Sessio
 		await link(source, target);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-			throw new Error(`대상 파일이 이미 있어 덮어쓰지 않았습니다: ${target}`, { cause: error });
+			throw new Error(`Target file already exists; not overwritten: ${target}`, { cause: error });
 		}
 		throw error;
 	}
@@ -85,7 +85,7 @@ export async function moveSession(agentDir: string, source: string, from: Sessio
 		const after = await lstat(source);
 		if (before.dev !== after.dev || before.ino !== after.ino ||
 			before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
-			throw new Error("이동 중 세션이 변경되었습니다. 다른 pi에서 닫은 뒤 다시 시도하십시오.");
+			throw new Error("The session changed during the move. Close it in other pi instances, then retry.");
 		}
 		await unlink(source);
 	} catch (error) {
@@ -93,7 +93,7 @@ export async function moveSession(agentDir: string, source: string, from: Sessio
 			await unlink(target);
 		} catch (rollbackError) {
 			throw new AggregateError([error, rollbackError],
-				`이동을 완료하지 못했습니다. 두 경로를 확인하십시오: ${source} / ${target}`);
+				`Could not complete the move. Check both paths: ${source} / ${target}`);
 		}
 		throw error;
 	}

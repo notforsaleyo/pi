@@ -43,7 +43,7 @@ test("handoff separates the trimmed name, options and opaque task, and rejects m
 		const notices: string[] = [];
 		await run("handoff", input, { ui: { notify: (message: string) => notices.push(message) } });
 		assert.equal(notices.length, 1);
-		assert.match(notices[0]!, /사용법:/);
+		assert.match(notices[0]!, /Usage:/);
 	}
 });
 
@@ -65,7 +65,7 @@ test("manual handoff names an unrelated new session and keeps focus separate fro
 	});
 	await run("handoff", "  다음  세션  -- 작업\n--purge --force -- 그대로 전달", {
 		cwd, model: { provider: "anthropic", id: "test" }, thinkingLevel: "high", hasUI: true,
-		ui: { notify() {}, select: async () => "직접 작성", editor: async () => "요약 중점" },
+		ui: { notify() {}, select: async () => "Write focus", editor: async () => "요약 중점" },
 		isIdle: () => true,
 		waitForIdle: async () => {},
 		sessionManager: { getSessionFile: () => join(cwd, "old.jsonl"), getBranch: () => branch, getEntries: () => branch },
@@ -98,13 +98,13 @@ test("handover rejects bad options, busy and queued sessions before reading or s
 		for (const [idle, pending] of [[false, false], [true, true]]) {
 			const notices: string[] = [];
 			await run("handover", args, { isIdle: () => idle, hasPendingMessages: () => pending, ui: { notify: (s: string) => notices.push(s) } });
-			assert.match(notices.join(), /대기 입력을 마친 뒤/);
+			assert.match(notices.join(), /Finish or cancel/);
 		}
 	}
 	for (const args of ["--deferr", "--defer --defer", "--defer now"]) {
 		const notices: string[] = [];
 		await run("handover", args, { ui: { notify: (s: string) => notices.push(s) } });
-		assert.deepEqual(notices, ["사용법: /handover [--defer]"]);
+		assert.deepEqual(notices, ["Usage: /handover [--defer]"]);
 	}
 });
 
@@ -144,10 +144,12 @@ test("fresh names a new session, reports the previous one and purges only a stan
 	const sessions = join(dir, "sessions");
 	await mkdir(sessions);
 	for (const [args, file, notices] of [
-		["", undefined, ["사용법: /fresh [--purge] [새 세션 이름]"]],
-		["--purge 이름", join(dir, "outside.jsonl"), ["현재 세션 파일 경로를 확인할 수 없어 --purge 를 적용할 수 없습니다. 중단합니다."]],
-		["새 이름", join(sessions, "keep.jsonl"), ["새 이름", "직전 세션: 이전"]],
-		["--purge  새 이름 ", join(sessions, "old.jsonl"), ["새 이름", "직전 세션: 이전 (삭제됨)"]],
+		["", undefined, ["Usage: /fresh [new session name] [--purge]"]],
+		["이름 --purge", join(dir, "outside.jsonl"), ["Cannot determine the current session file path, so --purge cannot be applied. Aborting."]],
+		["--purge", undefined, ["Usage: /fresh [new session name] [--purge]"]],
+		["포함--purge 이름", join(sessions, "inside.jsonl"), ["포함--purge 이름", "Previous session: 이전"]],
+		["새 이름", join(sessions, "keep.jsonl"), ["새 이름", "Previous session: 이전"]],
+		["새 이름  --purge ", join(sessions, "old.jsonl"), ["새 이름", "Previous session: 이전 (deleted)"]],
 	] as const) {
 		if (file) await writeFile(file, "");
 		const seen: string[] = [];
@@ -161,6 +163,6 @@ test("fresh names a new session, reports the previous one and purges only a stan
 			},
 		});
 		assert.deepEqual(seen, notices, args);
-		if (file) assert.equal(existsSync(file), !args.startsWith("--purge") || !file.includes(sessions), args);
+		if (file) assert.equal(existsSync(file), !args.trim().endsWith("--purge") || !file.includes(sessions), args);
 	}
 });
