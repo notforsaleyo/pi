@@ -182,12 +182,14 @@ test("footer layout, Git colors, black context gauge and cache ratios", () => {
 	assert.equal(line(39), `⌂ repo -  ${right}`);
 	assert.equal(line(33), right);
 	for (let width = 1; width <= 120; width++) assert(line(width).length <= width);
-	(globalThis as any).__piBraillePua = true;
+	(globalThis as any).__piPua = true;
 	try {
 		assert.match(line(55), /⡀\u2800/);
-		assert.match(line(56), /\uF040\uF000/);
+		assert.match(line(56), /\uF100 --/);
+		context = { tokens: 20000, contextWindow: 200000, percent: 10 };
+		assert.match(line(56), /\uF106 20\.0k\/200\.0k/);
 	} finally {
-		delete (globalThis as any).__piBraillePua;
+		delete (globalThis as any).__piPua;
 	}
 	component.dispose();
 });

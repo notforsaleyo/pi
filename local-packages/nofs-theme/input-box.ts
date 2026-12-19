@@ -30,10 +30,10 @@ function loadTimerConfig() {
 	return { seconds: seconds > 0 ? seconds : 300, width: width >= 2 ? Math.floor(width) : 20 };
 }
 
-// /braille choice, kept across pi runs in <agent dir>/nofs-theme-state.json (not tracked by git). Default: PUA.
+// /pua is enabled by default and saved across pi runs.
 const stateFile = () => join(getAgentDir(), "nofs-theme-state.json");
-function readBraillePua(): boolean {
-	try { return JSON.parse(readFileSync(stateFile(), "utf8")).braille !== "std"; } catch { return true; }
+function readPua(): boolean {
+	try { return JSON.parse(readFileSync(stateFile(), "utf8")).pua !== false; } catch { return true; }
 }
 
 // One box row: content truncated to `inner` cells plus right padding to inner + 1.
@@ -127,30 +127,30 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// `/name [on|off]`: no argument toggles; `apply` receives the new value (undefined = toggle) and returns the notice.
-	function toggleCommand(name: string, description: string, [on, off]: [string, string], apply: (value?: boolean) => string) {
+	function toggleCommand(name: string, description: string, apply: (value?: boolean) => string) {
 		pi.registerCommand(name, {
 			description,
 			handler: async (args, ctx) => {
 				const value = args.trim().toLowerCase();
-				if (value && value !== on && value !== off) ctx.ui.notify(`사용법: /${name} [${on}|${off}]`, "warning");
-				else ctx.ui.notify(apply(value ? value === on : undefined), "info");
+				if (value && value !== "on" && value !== "off") ctx.ui.notify(`사용법: /${name} [on|off]`, "warning");
+				else ctx.ui.notify(apply(value ? value === "on" : undefined), "info");
 			},
 		});
 	}
-	toggleCommand("animation", "Toggle name/max effort and input wave animation: /animation [on|off] (session only)", ["on", "off"], (value) => {
+	toggleCommand("animation", "Toggle name/max effort and input wave animation: /animation [on|off] (session only)", (value) => {
 		animation = value ?? !animation;
 		if (!narrow) restartDisplayTimer?.();
 		requestRender();
 		return `애니메이션(무지개, 물결) ${animation ? "켜짐" : "꺼짐"} (현재 세션)`;
 	});
-	// Switches between standard braille and the font's PUA copies without /reload; saved for the next pi run.
-	g.__piBraillePua = readBraillePua();
-	toggleCommand("braille", "Switch braille glyphs: /braille [pua|std] (pua = font copies at U+F000; saved across pi runs)", ["pua", "std"], (value) => {
-		g.__piBraillePua = value ?? !g.__piBraillePua;
+	// Switch the wave and context gauge together; saved for the next pi run.
+	g.__piPua = readPua();
+	toggleCommand("pua", "Toggle PUA glyphs for the wave and context meter: /pua [on|off] (saved across pi runs)", (value) => {
+		g.__piPua = value ?? !g.__piPua;
 		let saved = "";
-		try { writeFileSync(stateFile(), JSON.stringify({ braille: g.__piBraillePua ? "pua" : "std" }) + "\n"); } catch { saved = " (저장 실패: 현재 실행 동안만)"; }
+		try { writeFileSync(stateFile(), JSON.stringify({ pua: g.__piPua }) + "\n"); } catch { saved = " (저장 실패: 현재 실행 동안만)"; }
 		requestRender();
-		return `braille 글리프: ${g.__piBraillePua ? "PUA (U+F000~F0FF)" : "표준 (U+2800~28FF)"}${saved}`;
+		return `PUA 글리프 ${g.__piPua ? "켜짐 (물결, 컨텍스트 미터)" : "꺼짐 (표준 점자)"}${saved}`;
 	});
 
 	pi.on("session_start", (_event, ctx: ExtensionContext) => {

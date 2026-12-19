@@ -25,20 +25,30 @@ test("work start pulls the line taut from both edges, holds it, then the waves s
 	assert.equal(view(1), waveLine(40, { ...wave, snap: -Infinity }), "fully back after 1 s");
 });
 const withPua = (run: () => void) => {
-	(globalThis as any).__piBraillePua = true;
-	try { run(); } finally { delete (globalThis as any).__piBraillePua; }
+	(globalThis as any).__piPua = true;
+	try { run(); } finally { delete (globalThis as any).__piPua; }
 };
 
-test("gauge steps one dot per 6.25%, clamps, and maps to PUA; timer bar and remaining time", () => {
+test("standard gauge steps one dot per 6.25% and clamps; timer bar and remaining time", () => {
 	const [empty, full] = ["⡀\u2800", "⣿⣿"];
 	assert.deepEqual([0, 6.25, 6.26, 12.5, 50, 93.75, 93.76, 100, -10, 150, NaN, Infinity].map((p) => gauge(p, 80)),
 		[empty, empty, "⣀\u2800", "⣀\u2800", "⣤⣤", "⣿⣷", full, full, empty, full, empty, empty]);
 	withPua(() => {
-		assert.deepEqual([gauge(0, 56), gauge(100, 56)], ["\uF040\uF000", "\uF0FF\uF0FF"]);
 		assert.equal(timerBar(0.5, 4), "██░░", "the timer has no braille to map");
 	});
 	assert.deepEqual([timerBar(0, 4), timerBar(0.01, 4), timerBar(2, 4)], ["░░░░", "█░░░", "████"]);
 	assert.deepEqual([0, 59_999, 300_000, 3_600_000, 3_661_000].map(formatRemaining), ["0:00", "0:59", "5:00", "1:00:00", "1:01:01"]);
+});
+
+test("PUA meter maps each of the 65 pixel counts to one consecutive glyph", () => {
+	withPua(() => {
+		for (let pixels = 0; pixels <= 64; pixels++) {
+			assert.equal(gauge(pixels * 100 / 64, 56), String.fromCharCode(0xf100 + pixels));
+		}
+		assert.equal(gauge(0.1, 56), "\uF101");
+		assert.equal(gauge(99.9, 56), "\uF13F");
+		assert.equal(gauge(50, 55), "⣤⣤");
+	});
 });
 
 test("effort marks are never bold; max reads MAX", () => {

@@ -16,11 +16,13 @@ export const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
 
 export const COMPACT_WIDTH = 56;
 
-// /braille pua: draw braille (U+2800-28FF) with the font's PUA copies (U+F000-F0FF) instead.
-const braille = (s: string, width: number) =>
-	width >= COMPACT_WIDTH && (globalThis as any).__piBraillePua ? s.replace(/[\u2800-\u28FF]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xC800)) : s;
+const usePua = (width: number) => width >= COMPACT_WIDTH && (globalThis as any).__piPua;
 
-// Context gauge: two braille cells (16 dots), filled from the bottom-left dot rightward, then row by row upward.
+// The wave uses the font's copies of braille at U+F000-F0FF.
+const braille = (s: string, width: number) =>
+	usePua(width) ? s.replace(/[\u2800-\u28FF]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xC800)) : s;
+
+// Standard context gauge: two braille cells (16 dots), filled from the bottom-left dot rightward, then row by row upward.
 // One dot per 6.25%; 0% still shows one dot.
 const GAUGE = [
 	"⡀\u2800", "⣀\u2800", "⣀⡀", "⣀⣀",
@@ -31,7 +33,13 @@ const GAUGE = [
 
 export function gauge(percent: number, width: number): string {
 	const p = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
-	return braille(GAUGE[Math.max(0, Math.ceil(p / 6.25) - 1)]!, width);
+	if (!usePua(width)) return GAUGE[Math.max(0, Math.ceil(p / 6.25) - 1)]!;
+
+	// U+F100..F140 fill the 8x8 interior from the top left, one pixel per code point.
+	if (p === 0) return "\uF100";
+	if (p === 100) return "\uF140";
+	const pixels = Math.max(1, Math.min(63, Math.round(p * 64 / 100)));
+	return String.fromCharCode(0xf100 + pixels);
 }
 
 // ── Rainbow text (max effort) ──

@@ -23,15 +23,15 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 	const keybindings = new KeybindingsManager({});
 	tui.setKeybindings(keybindings);
 	const originalRender = sdk.UserMessageComponent.prototype.render;
-	// The /braille choice is saved in the agent dir; point it at a temporary one.
+	// The /pua choice is saved in the agent dir; point it at a temporary one.
 	const agentDir = mkdtempSync(join(tmpdir(), "nofs-theme-"));
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	t.after(() => rmSync(agentDir, { recursive: true, force: true }));
 	const loadInputBox = () => loadExtensions([fileURLToPath(new URL("./input-box.ts", import.meta.url))], fileURLToPath(new URL(".", import.meta.url)));
 	const loaded = await loadInputBox();
 	assert.deepEqual(loaded.errors, []);
-	assert.equal((globalThis as any).__piBraillePua, true, "PUA braille by default");
-	(globalThis as any).__piBraillePua = false; // the checks below read standard braille
+	assert.equal((globalThis as any).__piPua, true, "PUA braille by default");
+	(globalThis as any).__piPua = false; // the checks below read standard braille
 	const ext = loaded.extensions[0];
 	let level = "high";
 	loaded.runtime.getThinkingLevel = () => level;
@@ -145,7 +145,7 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		editor.setText("");
 	});
 
-	await t.test("the display loop flows the wave, typing pulses it, /animation and /braille switch it", async () => {
+	await t.test("the display loop flows the wave, typing pulses it, /animation and /pua switch it", async () => {
 		const bottom = (width = 80) => plain(editor.render(width).at(-1));
 		const edge = (line: string) => [...line].some((c) => (c.charCodeAt(0) - 0x2800) & 0xC9); // top/bottom dot rows
 		const before = bottom();
@@ -187,23 +187,27 @@ test("input box and chat message box on the installed pi SDK", { skip: !pkg }, a
 		await run("animation", "on");
 		assert.equal(bottom(55), "─".repeat(55), "narrow mode overrides /animation on");
 		assert(isWave(bottom(56), 56));
-		await run("braille", "pua");
+		assert(!ext.commands.has("braille"));
+		await run("pua", "on");
 		assert.match(bottom(80), /^[\uF000-\uF0FF]{80}$/);
 		assert.equal(bottom(55), "─".repeat(55));
 		assert.match(plain(editor.render(55)[0]), /[\u2800-\u28FF]{2}/);
 		assert.match(bottom(56), /^[\uF000-\uF0FF]{56}$/);
-		assert.match(plain(editor.render(56)[0]), /[\uF000-\uF0FF]{2}/);
-		await run("braille", "");
+		assert(editor.render(56)[0].includes(fg(rgb, gauge(10, 56))));
+		assert.match(plain(editor.render(56)[0]), /\uF106 10%/);
+		await run("pua", "");
 		assert(isWave(bottom(56), 56));
-		await run("braille", "bad");
-		assert.equal(g.__piBraillePua, false);
-		assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "nofs-theme-state.json"), "utf8")), { braille: "std" });
-		g.__piBraillePua = true;
+		assert.match(plain(editor.render(56)[0]), /[\u2800-\u28FF]{2} 10%/);
+		await run("pua", "off");
+		await run("pua", "bad");
+		assert.equal(g.__piPua, false);
+		assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "nofs-theme-state.json"), "utf8")), { pua: false });
+		g.__piPua = true;
 		await loadInputBox();
-		assert.equal(g.__piBraillePua, false, "the saved choice survives a restart");
+		assert.equal(g.__piPua, false, "the saved choice survives a restart");
 		assert.deepEqual(notes, [
 			"애니메이션(무지개, 물결) 꺼짐 (현재 세션)", "애니메이션(무지개, 물결) 켜짐 (현재 세션)",
-			"braille 글리프: PUA (U+F000~F0FF)", "braille 글리프: 표준 (U+2800~28FF)", "사용법: /braille [pua|std]",
+			"PUA 글리프 켜짐 (물결, 컨텍스트 미터)", "PUA 글리프 꺼짐 (표준 점자)", "PUA 글리프 꺼짐 (표준 점자)", "사용법: /pua [on|off]",
 		]);
 	});
 
