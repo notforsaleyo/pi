@@ -52,7 +52,7 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify("Cannot determine the current session file path. Aborting.", "error");
 				return;
 			}
-			const confirmed = await ctx.ui.confirm("Delete current session?", "Delete the current session permanently and quit Pi?");
+			const confirmed = await ctx.ui.confirm("Delete the current session permanently and quit Pi?", "");
 			if (!confirmed) return;
 			if (!ctx.isIdle() || ctx.hasPendingMessages() || ctx.sessionManager.getSessionFile() !== file) {
 				ctx.ui.notify("The session state changed during confirmation. Aborted; run /purge again.", "warning");
