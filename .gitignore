@@ -32,5 +32,8 @@ models-store.json
 *.log
 *.tmp
 
+# Per-computer values for a skill, such as paths to other repositories.
+/skills/*/LOCAL.md
+
 # Installed and managed by herdr; not everyone uses herdr.
 extensions/herdr-agent-state.ts
