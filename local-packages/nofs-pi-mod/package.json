@@ -1,8 +1,8 @@
 {
   "name": "nofs-pi-mod",
   "private": true,
-  "description": "Small personal tweaks: keybindings, command aliases, /fresh named sessions, /handoff + /handover session handoff.",
+  "description": "Small personal tweaks: keybindings, command aliases, /fresh named sessions, /handoff + /handover session handoff, /sketch.",
   "pi": {
-    "extensions": ["./thinking-cycle-backward.ts", "./tweaks.ts", "./handoff.ts", "./session-archive.ts"]
+    "extensions": ["./thinking-cycle-backward.ts", "./tweaks.ts", "./handoff.ts", "./session-archive.ts", "./sketch.ts"]
   }
 }
