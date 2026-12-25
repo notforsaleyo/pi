@@ -71,13 +71,13 @@
 - 대화에 번호, 크기, 경로를 담은 블록을 추가하며 모델은 호출하지 않습니다. 모델은 그 경로의 파일을 읽으므로, 그린 뒤 저장하고 말해야 합니다.
 - 전체 화면 모드에서 블록의 경로를 클릭하면 같은 방식으로 다시 엽니다.
 
-편집기는 기기마다 `~/.pi/agent/sketch.json`에 지정합니다. 이 파일은 Git에 올라가지 않으며, 바꾸면 `/reload` 없이 적용됩니다. `command` 끝에 이미지 경로를 붙여 실행합니다.
+편집기는 기기마다 `~/.pi/agent/local-apps.json`의 `imageEditor`에 지정합니다. `/sketch` 전용이 아니라 이 컴퓨터의 공용 이미지 편집기 설정이며, 다른 프로젝트도 읽습니다. 이 파일은 Git에 올라가지 않으며, 바꾸면 `/reload` 없이 적용됩니다. `imageEditor` 끝에 이미지 경로를 붙여 실행합니다.
 
 ```json
-{ "command": ["D:/SteamLibrary/steamapps/common/Aseprite/Aseprite.exe"] }
+{ "imageEditor": ["D:/SteamLibrary/steamapps/common/Aseprite/Aseprite.exe"] }
 ```
 
-파일이 없으면 기본 앱으로 엽니다. 프로그램을 실행할 수 없거나 설정이 잘못되었으면 기본 앱으로 열고 이유를 표시합니다.
+파일이나 `imageEditor`가 없으면 기본 앱으로 엽니다. 프로그램을 실행할 수 없거나 설정이 잘못되었으면 기본 앱으로 열고 이유를 표시합니다.
 
 추가하거나 변경한 확장은 `/reload` 후 사용할 수 있습니다.
 

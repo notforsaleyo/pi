@@ -12,7 +12,7 @@ export default function (pi: ExtensionAPI) {
 	const open = async (file: string) => {
 		try {
 			await access(file);
-			const warning = await openSketch(file, join(getAgentDir(), "sketch.json"));
+			const warning = await openSketch(file, join(getAgentDir(), "local-apps.json"));
 			if (warning) current?.ui.notify(warning, "warning");
 		} catch (error) {
 			current?.ui.notify(`Could not open the sketch: ${(error as Error).message}`, "error");

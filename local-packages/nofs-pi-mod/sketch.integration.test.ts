@@ -23,7 +23,7 @@ test("/sketch adds a block without a turn, and clicking its path opens the confi
 	});
 	const script = join(home, "editor.mjs");
 	await writeFile(script, 'import { writeFileSync } from "node:fs"; writeFileSync(process.argv[2] + ".opened", "");');
-	await writeFile(join(home, "sketch.json"), JSON.stringify({ command: [process.execPath, script] }));
+	await writeFile(join(home, "local-apps.json"), JSON.stringify({ imageEditor: [process.execPath, script] }));
 
 	const loaded = await loadExtensions([fileURLToPath(new URL("./sketch.ts", import.meta.url))], home);
 	assert.deepEqual(loaded.errors, []);

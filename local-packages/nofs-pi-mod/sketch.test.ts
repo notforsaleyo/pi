@@ -35,18 +35,19 @@ test("creates a white PNG under the next free id, also when called at once", asy
 
 test("opens the configured editor, or the default app with a reason", async (t) => {
 	const dir = await tempDir(t);
-	const config = join(dir, "sketch.json");
+	const config = join(dir, "local-apps.json");
 	const script = join(dir, "opener.mjs");
 	await writeFile(script, `import { writeFileSync } from "node:fs";
 const [name, file] = process.argv.slice(2);
 writeFileSync(file + "." + name, "");`);
 	const opener = (name: string) => [process.execPath, script, name];
 	const cases: [string, string | undefined, string, RegExp | undefined][] = [
-		["configured", JSON.stringify({ command: opener("editor") }), "editor", undefined],
+		["configured", JSON.stringify({ imageEditor: opener("editor") }), "editor", undefined],
 		["no-config", undefined, "default", undefined],
-		["missing-program", JSON.stringify({ command: [join(dir, "none.exe")] }), "default", /ENOENT/],
+		["no-image-editor", "{}", "default", undefined],
+		["missing-program", JSON.stringify({ imageEditor: [join(dir, "none.exe")] }), "default", /ENOENT/],
 		["broken-json", "{", "default", /JSON/],
-		["wrong-shape", JSON.stringify({ command: "editor.exe" }), "default", /array of strings/],
+		["wrong-shape", JSON.stringify({ imageEditor: "editor.exe" }), "default", /array of strings/],
 	];
 	for (const [name, content, expected, reason] of cases) {
 		await rm(config, { force: true });

@@ -66,7 +66,7 @@ const launch = ([program, ...args]: string[], file: string) => new Promise<void>
 		.unref();
 });
 
-async function readCommand(configFile: string): Promise<string[] | undefined> {
+async function readImageEditor(configFile: string): Promise<string[] | undefined> {
 	let raw: string;
 	try {
 		raw = await readFile(configFile, "utf8");
@@ -74,9 +74,10 @@ async function readCommand(configFile: string): Promise<string[] | undefined> {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
 		throw error;
 	}
-	const command = JSON.parse(raw)?.command;
+	const command = JSON.parse(raw)?.imageEditor;
+	if (command === undefined) return;
 	if (!Array.isArray(command) || !command.length || !command.every((part) => part && typeof part === "string")) {
-		throw new Error('"command" must be a non-empty array of strings');
+		throw new Error('"imageEditor" must be a non-empty array of strings');
 	}
 	return command;
 }
@@ -85,7 +86,7 @@ async function readCommand(configFile: string): Promise<string[] | undefined> {
 export async function openSketch(file: string, configFile: string, defaultOpener = DEFAULT_OPENER): Promise<string | undefined> {
 	let warning: string | undefined;
 	try {
-		const command = await readCommand(configFile);
+		const command = await readImageEditor(configFile);
 		if (command) {
 			await launch(command, file);
 			return;
